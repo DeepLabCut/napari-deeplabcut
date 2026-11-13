@@ -10,6 +10,7 @@ from qtpy.QtCore import Qt
 from napari_deeplabcut.config.settings import TRACKING_SHORTCUTS_ENABLED
 from napari_deeplabcut.tracking._widgets import TrackingControls
 from napari_deeplabcut.tracking.core.data import TrackingWorkerData
+from napari_deeplabcut.tracking.core.memory import MemoryAssessment
 from napari_deeplabcut.tracking.core.models import AVAILABLE_TRACKERS
 from napari_deeplabcut.ui.dialogs import Shortcuts
 
@@ -522,3 +523,79 @@ def test_tracking_finished_creates_and_selects_result_layer(tracking_env, qtbot)
         lambda: tc.keypoint_layer is not None and tc.keypoint_layer.name == new_layer.name,
         timeout=1000,
     )
+
+
+# -----------------------------------------------------------------------------
+# Memory checks: banner + confirm dialog (policy in TrackingControls._apply_memory_gate)
+# -----------------------------------------------------------------------------
+
+
+def _assessment(n_frames: int, max_frames: int, over: bool) -> MemoryAssessment:
+    needed = 12 if over else 9  # vs 10 available: over, or only tight
+    return MemoryAssessment("Fake tracker", n_frames, needed, 10, "RAM", "free", max_frames)
+
+
+@pytest.fixture
+def memory_env(tracking_env, monkeypatch):
+    """Points on frame 3, scripted assessment and scripted dialog choice."""
+    viewer, tc, _video_layer, points_layer = tracking_env
+    _stub_worker_start(tc)
+    tc.keypoint_widget = object()
+    _put_all_points_on_frame(points_layer, 3)
+    _set_current_tracking_frame(tc, viewer, 3)
+
+    state = {"assessment": None, "choice": None, "asked": 0}
+    monkeypatch.setattr(tc, "_assess_memory", lambda n_frames, n_queries, kind: state["assessment"])
+
+    def _ask(assessment):
+        state["asked"] += 1
+        return state["choice"]
+
+    monkeypatch.setattr(tc, "_ask_memory_choice", _ask)
+    return tc, state
+
+
+def test_memory_tight_range_action_runs_and_shows_banner(memory_env):
+    tc, state = memory_env
+    state["assessment"] = _assessment(n_frames=4, max_frames=3, over=False)
+    tc._forward_spinbox_absolute.setValue(6)
+    captured = _capture_tracking_requests(tc)
+
+    tc.track_forward()
+
+    assert state["asked"] == 0
+    assert captured[0].keypoint_range == (3, 7)
+    assert not tc._memory_banner.isHidden()
+
+    state["assessment"] = None
+    tc._forward_spinbox_absolute.setValue(4)
+    assert tc._memory_banner.isHidden()
+
+
+def test_memory_tight_to_end_asks_and_truncates(memory_env):
+    tc, state = memory_env
+    state["assessment"] = _assessment(n_frames=7, max_frames=4, over=False)
+    state["choice"] = "truncate"
+    captured = _capture_tracking_requests(tc)
+
+    tc.track_forward_end()
+    tc.track_backward_end()
+
+    assert state["asked"] == 2
+    assert captured[0].keypoint_range == (3, 7)  # forward: reference frame is the start
+    assert captured[0].video.shape[0] == 4
+    assert captured[1].keypoint_range == (0, 4)  # backward: reference frame is stop - 1; 4 frames fit
+
+
+def test_memory_over_cancel_emits_nothing_and_proceed_tracks_all(memory_env):
+    tc, state = memory_env
+    state["assessment"] = _assessment(n_frames=4, max_frames=2, over=True)
+    tc._forward_spinbox_absolute.setValue(6)
+    captured = _capture_tracking_requests(tc)
+
+    tc.track_forward()
+    assert state["asked"] == 1 and captured == []
+
+    state["choice"] = "proceed"
+    tc.track_forward()
+    assert captured[0].keypoint_range == (3, 7)

@@ -46,7 +46,7 @@ from .core.data import (
     add_query_identity_columns,
     build_tracking_result_metadata,
 )
-from .core.memory import check_memory_budget
+from .core.memory import MemoryAssessment, assess_memory, truncate_range
 from .core.models import AVAILABLE_TRACKERS
 from .core.refine import apply_delete_tracking_points_in_future, preview_delete_tracking_points_in_future
 from .core.utils import (
@@ -108,6 +108,14 @@ class TrackingControls(ViewerSingletonWidget):
         self._tracking_bothway_button = QPushButton()
         self._tracking_bothway_button.clicked.connect(self.track_bothway)
         self._tracking_progress_bar = QProgressBar()
+        # Shown below the tracking buttons when the selected range may exceed memory.
+        self._memory_banner = QLabel()
+        self._memory_banner.setWordWrap(True)
+        self._memory_banner.setStyleSheet(
+            "QLabel { background-color: rgba(255, 170, 0, 40); border: 1px solid rgba(255, 170, 0, 160);"
+            " border-radius: 4px; padding: 6px; }"
+        )
+        self._memory_banner.setVisible(False)
         ## Refine/Merge results controls
         self._delete_selected_future_button = QPushButton("Delete selected points in future frames")
         self._delete_selected_future_button.clicked.connect(self._delete_selected_in_future_frames)
@@ -138,6 +146,19 @@ class TrackingControls(ViewerSingletonWidget):
         self._viewer.dims.events.current_step.connect(self._on_current_step_changed)
         self._viewer.dims.events.current_step.connect(self._set_frame_controls_range)
         self._reference_spinbox.valueChanged.connect(self._set_frame_controls_range)
+
+        ## Memory banner: cheap (shape arithmetic vs cached total memory), so refresh on any relevant change
+        for signal in (
+            self._forward_slider.valueChanged,
+            self._forward_spinbox_absolute.valueChanged,
+            self._backward_slider.valueChanged,
+            self._backward_spinbox_absolute.valueChanged,
+            self._reference_spinbox.valueChanged,
+            self._tracking_method_combo.currentTextChanged,
+            self._video_layer_combo.changed,
+            self._keypoint_layer_combo.changed,
+        ):
+            signal.connect(self._update_memory_banner)
 
         # Worker
         self.is_tracking = False
@@ -602,6 +623,7 @@ class TrackingControls(ViewerSingletonWidget):
             (ref_frame_idx, forward_frame_idx + 1),
             ref_frame_idx,
             backward_tracking=False,
+            to_end=True,
         )
 
     @Slot()
@@ -627,6 +649,7 @@ class TrackingControls(ViewerSingletonWidget):
             (backward_frame_idx, ref_frame_idx + 1),
             ref_frame_idx,
             backward_tracking=True,
+            to_end=True,
         )
 
     @Slot()
@@ -641,7 +664,8 @@ class TrackingControls(ViewerSingletonWidget):
         self.track_forward()
         self.trackedKeypointsAdded.connect(self.track_backward, type=Qt.ConnectionType.SingleShotConnection)
 
-    def track(self, keypoint_range: tuple[int, int], ref_frame_idx, backward_tracking=False):
+    def track(self, keypoint_range: tuple[int, int], ref_frame_idx, backward_tracking=False, *, to_end=False):
+        # to_end: "track to start/end of video" actions, which bypass the range controls
         if not self.worker_started:
             self._start_worker()
 
@@ -661,17 +685,21 @@ class TrackingControls(ViewerSingletonWidget):
 
         self._tracking_progress_bar.setFormat("%p%")
 
-        if backward_tracking:
-            video_slice = self.video_layer.data[keypoint_range[0] : keypoint_range[1]][::-1]
-        else:
-            video_slice = self.video_layer.data[keypoint_range[0] : keypoint_range[1]]
-
         try:
             seed_keypoints, seed_features = self._seed_query_points_and_features(ref_frame_idx)
         except ValueError as e:
             logger.warning(str(e))
             napari.utils.notifications.show_warning(str(e))
             return
+
+        keypoint_range = self._apply_memory_gate(keypoint_range, len(seed_keypoints), backward_tracking, to_end)
+        if keypoint_range is None:
+            return
+
+        if backward_tracking:
+            video_slice = self.video_layer.data[keypoint_range[0] : keypoint_range[1]][::-1]
+        else:
+            video_slice = self.video_layer.data[keypoint_range[0] : keypoint_range[1]]
 
         tracking_data = TrackingWorkerData(
             tracker_name=self._tracking_method_combo.currentText(),
@@ -682,22 +710,73 @@ class TrackingControls(ViewerSingletonWidget):
             backward_tracking=backward_tracking,
             reference_frame_index=int(ref_frame_idx),
         )
-        self._warn_if_memory_tight(tracking_data)
         self.trackingRequested.emit(tracking_data)
 
-    def _warn_if_memory_tight(self, tracking_data: TrackingWorkerData) -> None:
-        """Warn (without blocking) if the tracker would likely run out of memory."""
-        entry = AVAILABLE_TRACKERS.get(tracking_data.tracker_name)
-        if entry is None:
-            return
+    # ----- Memory checks (see core/memory.py) -----
+
+    def _assess_memory(self, n_frames: int, n_queries: int, kind) -> MemoryAssessment | None:
+        """None if there is nothing to assess or the check fails: it must never block tracking."""
+        entry = AVAILABLE_TRACKERS.get(self._tracking_method_combo.currentText())
+        if entry is None or self.video_layer is None or n_frames < 2:
+            return None
         try:
-            message = check_memory_budget(entry["class"], tracking_data)
+            return assess_memory(entry["class"], self.video_layer.data, n_frames, n_queries, kind)
         except Exception:
-            logger.debug("Memory pre-check failed; continuing without it.", exc_info=True)
-            return
-        if message:
-            logger.warning(message)
-            napari.utils.notifications.show_warning(message)
+            logger.debug("Memory assessment failed; continuing without it.", exc_info=True)
+            return None
+
+    def _show_memory_banner(self, assessment: MemoryAssessment | None) -> None:
+        visible = assessment is not None and assessment.tight
+        if visible:
+            self._memory_banner.setText(f"⚠ {assessment.message()}")
+        self._memory_banner.setVisible(visible)
+
+    def _update_memory_banner(self, *_args) -> None:
+        """Live check of the range in the controls, against total memory.
+        Forward and backward run separately, so the longer one counts."""
+        ref = self._reference_spinbox.value()
+        n_frames = 1 + max(self._forward_spinbox_absolute.value() - ref, ref - self._backward_spinbox_absolute.value())
+        layer = self.keypoint_layer
+        n_queries = 0 if layer is None else int(np.count_nonzero(np.asarray(layer.data[:, 0]).astype(int) == ref))
+        self._show_memory_banner(self._assess_memory(n_frames, n_queries, "total"))
+
+    def _apply_memory_gate(self, keypoint_range, n_queries: int, backward_tracking: bool, to_end: bool):
+        """Check against free memory right before a run. Returns the range to track, or None to cancel.
+
+        Over free memory: always ask. Tight: ask only for to-end actions, which
+        bypass the range controls (the banner never showed that range).
+        """
+        start, stop = keypoint_range
+        assessment = self._assess_memory(stop - start, n_queries, "free")
+        if assessment is None or not assessment.tight:
+            return keypoint_range
+        logger.warning(assessment.message())
+        if not assessment.over and not to_end:
+            self._show_memory_banner(assessment)
+            return keypoint_range
+        choice = self._ask_memory_choice(assessment)
+        if choice == "truncate":
+            return truncate_range(keypoint_range, assessment.max_frames, backward_tracking)
+        return keypoint_range if choice == "proceed" else None
+
+    def _ask_memory_choice(self, assessment: MemoryAssessment) -> str | None:
+        """Returns "truncate", "proceed", or None (cancel, the default)."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("Not enough memory" if assessment.over else "Memory may run out")
+        box.setText(assessment.message())
+        truncate = None
+        if 2 <= assessment.max_frames < assessment.n_frames:
+            truncate = box.addButton(f"Track first {assessment.max_frames} frames", QMessageBox.AcceptRole)
+        proceed = box.addButton(f"Track all {assessment.n_frames} frames", QMessageBox.DestructiveRole)
+        cancel = box.addButton(QMessageBox.Cancel)
+        box.setDefaultButton(cancel)
+        box.setEscapeButton(cancel)
+        box.exec_()
+        clicked = box.clickedButton()
+        if truncate is not None and clicked is truncate:
+            return "truncate"
+        return "proceed" if clicked is proceed else None
 
     def _select_keypoint_combo_layer(self, layer: Points, *, restore_step: tuple[int, ...] | None = None) -> None:
         """
@@ -973,6 +1052,7 @@ class TrackingControls(ViewerSingletonWidget):
         self._tracking_progress_bar.setRange(0, 100)
         self.layout().addLayout(tracking_controls_layout)
         self.layout().addWidget(self._tracking_progress_bar)
+        self.layout().addWidget(self._memory_banner)
 
         # Refine / merge controls
         self.layout().addSpacing(16)

@@ -73,12 +73,14 @@ class TrackingModel(ABC):
         return self.device
 
     @classmethod
-    def estimate_peak_memory_bytes(cls, cfg: "TrackingWorkerData", device: str) -> int | None:
-        """Optional: rough peak memory (bytes) a run on `cfg` would need on `device`.
+    def estimate_memory_bytes(cls, video, n_frames: int, n_queries: int, device: str) -> int | None:
+        """Optional: rough peak memory (bytes) to track `n_frames` of `video` on `device`.
 
-        Called before the model is instantiated (no weights loaded), so it must
-        work from `cfg` shapes/dtypes alone and must not materialize `cfg.video`.
-        Return None (the default) to skip the pre-flight memory warning.
+        Override for models that hold the whole range at once, to enable the
+        memory banner/confirm dialog (core/memory.py). Called before the model
+        is instantiated and on every range change, so: use only `video.shape`
+        and `video.dtype` (never read frames), keep it cheap, and make it grow
+        with `n_frames`. Return None (default) to opt out.
         """
         return None
 
@@ -126,44 +128,39 @@ class Cotracker3(TrackingModel):
         "Pseudo-Labelling Real Videos by Karaev et al., 2024."
     )
 
-    MODEL_RESOLUTION = (384, 512)
-    _FEATURE_BYTES_PER_FRAME = int(128 * (384 // 4) * (512 // 4) * 4 * 4 / 3)
+    # Memory model: rough and deliberately high, from reading
+    # facebookresearch/co-tracker @ 82e02e8 (cotracker3_offline), not measured.
+    # - Frames are resized to 384x512. The feature encoder runs on <= 200 frames
+    #   at once and peaks at ~66 MB of activations per frame.
+    # - Kept per frame for the whole run: resized + normalized clip and the
+    #   4-level feature pyramid (~13 MB).
+    # - Time attention builds (points, 8 heads, T, T) float32 scores twice, with
+    #   points = queries + 36 (support grid) + 64 (virtual tracks). Quadratic in
+    #   T, so it dominates long ranges.
+    _ENCODER_CHUNK = 200
+    _ENCODER_BYTES_PER_FRAME = 66 * 1024**2
+    _RESIDENT_BYTES_PER_FRAME = 13 * 1024**2
+    _EXTRA_POINTS = 36 + 64
+    _ATTENTION_BYTES = 2 * 8 * 4  # per point per frame pair
+    _OVERHEAD_BYTES = 512 * 1024**2  # weights (~100 MB) + slack
 
     def __init__(self, cfg):
         super().__init__(cfg)
 
     @classmethod
-    def estimate_peak_memory_bytes(cls, cfg: "TrackingWorkerData", device: str) -> int | None:
-        """Rough peak for one offline run: the whole clip is held at once.
-
-        Counts, per `run()`:
-        - the clip materialized by `np.asarray` (if the layer data is lazy, e.g. dask),
-        - its copy on a non-CPU device (`.to(device)`),
-        - the float32 copy (`.float()`),
-        - the float32 clip resized to MODEL_RESOLUTION inside the model,
-        - the feature pyramid for every frame.
-        """
-        video = cfg.video
-        shape = getattr(video, "shape", None)
-        dtype = getattr(video, "dtype", None)
-        if shape is None or dtype is None or len(shape) < 3:
+    def estimate_memory_bytes(cls, video, n_frames: int, n_queries: int, device: str) -> int | None:
+        shape, dtype = getattr(video, "shape", None), getattr(video, "dtype", None)
+        if shape is None or dtype is None or len(shape) != 4:  # run() expects (T, H, W, C)
             return None
-
-        n_frames = int(shape[0])
-        n_elems = int(np.prod(shape, dtype=np.int64))
-        itemsize = np.dtype(dtype).itemsize
-
-        total = 0
-        if not isinstance(video, np.ndarray):
-            total += n_elems * itemsize
-        if not str(device).startswith("cpu"):
-            total += n_elems * itemsize
-        total += n_elems * 4
-
-        mh, mw = cls.MODEL_RESOLUTION
-        total += n_frames * 3 * mh * mw * 4  # resized float32 clip
-        total += n_frames * cls._FEATURE_BYTES_PER_FRAME
-        return int(total)
+        T = int(n_frames)
+        frame_elems = int(np.prod(shape[1:]))
+        total = T * frame_elems * 4  # float32 copy at native resolution in run()
+        if not str(device).startswith("cuda") and not isinstance(video, np.ndarray):
+            total += T * frame_elems * np.dtype(dtype).itemsize  # np.asarray copy of lazy (dask) frames, in RAM
+        total += min(T, cls._ENCODER_CHUNK) * cls._ENCODER_BYTES_PER_FRAME
+        total += T * cls._RESIDENT_BYTES_PER_FRAME
+        total += (n_queries + cls._EXTRA_POINTS) * cls._ATTENTION_BYTES * T * T
+        return int(total + cls._OVERHEAD_BYTES)
 
     def load_model(self, device: str):
         import torch
