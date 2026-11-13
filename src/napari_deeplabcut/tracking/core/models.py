@@ -53,20 +53,34 @@ class TrackingModel(ABC):
         self.device = self.auto_set_device()
         self.model = self.load_model(self.device)
 
-    def auto_set_device(self):
-        """Automatically set the device for the model.
-        Override this method if you have specific device requirements.
-        """
+    @classmethod
+    def preferred_device(cls) -> str:
+        """Device the model would run on, without instantiating it."""
         import torch
 
         # check for MPS
         if torch.backends.mps.is_available() and torch.backends.mps.is_built():
-            self.device = "mps"
-        elif torch.cuda.is_available():
-            self.device = "cuda"
-        else:
-            self.device = "cpu"
+            return "mps"
+        if torch.cuda.is_available():
+            return "cuda"
+        return "cpu"
+
+    def auto_set_device(self):
+        """Automatically set the device for the model.
+        Override this method (and `preferred_device`) if you have specific device requirements.
+        """
+        self.device = self.preferred_device()
         return self.device
+
+    @classmethod
+    def estimate_peak_memory_bytes(cls, cfg: "TrackingWorkerData", device: str) -> int | None:
+        """Optional: rough peak memory (bytes) a run on `cfg` would need on `device`.
+
+        Called before the model is instantiated (no weights loaded), so it must
+        work from `cfg` shapes/dtypes alone and must not materialize `cfg.video`.
+        Return None (the default) to skip the pre-flight memory warning.
+        """
+        return None
 
     @abstractmethod
     def load_model(self, device: str) -> Any:
@@ -112,8 +126,44 @@ class Cotracker3(TrackingModel):
         "Pseudo-Labelling Real Videos by Karaev et al., 2024."
     )
 
+    MODEL_RESOLUTION = (384, 512)
+    _FEATURE_BYTES_PER_FRAME = int(128 * (384 // 4) * (512 // 4) * 4 * 4 / 3)
+
     def __init__(self, cfg):
         super().__init__(cfg)
+
+    @classmethod
+    def estimate_peak_memory_bytes(cls, cfg: "TrackingWorkerData", device: str) -> int | None:
+        """Rough peak for one offline run: the whole clip is held at once.
+
+        Counts, per `run()`:
+        - the clip materialized by `np.asarray` (if the layer data is lazy, e.g. dask),
+        - its copy on a non-CPU device (`.to(device)`),
+        - the float32 copy (`.float()`),
+        - the float32 clip resized to MODEL_RESOLUTION inside the model,
+        - the feature pyramid for every frame.
+        """
+        video = cfg.video
+        shape = getattr(video, "shape", None)
+        dtype = getattr(video, "dtype", None)
+        if shape is None or dtype is None or len(shape) < 3:
+            return None
+
+        n_frames = int(shape[0])
+        n_elems = int(np.prod(shape, dtype=np.int64))
+        itemsize = np.dtype(dtype).itemsize
+
+        total = 0
+        if not isinstance(video, np.ndarray):
+            total += n_elems * itemsize
+        if not str(device).startswith("cpu"):
+            total += n_elems * itemsize
+        total += n_elems * 4
+
+        mh, mw = cls.MODEL_RESOLUTION
+        total += n_frames * 3 * mh * mw * 4  # resized float32 clip
+        total += n_frames * cls._FEATURE_BYTES_PER_FRAME
+        return int(total)
 
     def load_model(self, device: str):
         import torch

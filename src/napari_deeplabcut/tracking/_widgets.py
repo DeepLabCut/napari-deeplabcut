@@ -46,6 +46,7 @@ from .core.data import (
     add_query_identity_columns,
     build_tracking_result_metadata,
 )
+from .core.memory import check_memory_budget
 from .core.models import AVAILABLE_TRACKERS
 from .core.refine import apply_delete_tracking_points_in_future, preview_delete_tracking_points_in_future
 from .core.utils import (
@@ -681,7 +682,22 @@ class TrackingControls(ViewerSingletonWidget):
             backward_tracking=backward_tracking,
             reference_frame_index=int(ref_frame_idx),
         )
+        self._warn_if_memory_tight(tracking_data)
         self.trackingRequested.emit(tracking_data)
+
+    def _warn_if_memory_tight(self, tracking_data: TrackingWorkerData) -> None:
+        """Warn (without blocking) if the tracker would likely run out of memory."""
+        entry = AVAILABLE_TRACKERS.get(tracking_data.tracker_name)
+        if entry is None:
+            return
+        try:
+            message = check_memory_budget(entry["class"], tracking_data)
+        except Exception:
+            logger.debug("Memory pre-check failed; continuing without it.", exc_info=True)
+            return
+        if message:
+            logger.warning(message)
+            napari.utils.notifications.show_warning(message)
 
     def _select_keypoint_combo_layer(self, layer: Points, *, restore_step: tuple[int, ...] | None = None) -> None:
         """
