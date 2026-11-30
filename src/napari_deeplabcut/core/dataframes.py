@@ -578,11 +578,14 @@ def merge_save_df(
         if overlap.empty:
             old_example, new_example = _example_rows(df_old2.index, df_new2.index)
             raise UnmatchedImagePathsError(
-                "Could not save: the image paths in the labels file do not match the images you have open.\n\n"
-                f"In the labels file: {_row_as_path(old_example)}\n"
-                f"Open in napari: {_row_as_path(new_example)}\n\n"
-                "DeepLabCut expects paths like labeled-data/<video folder>/<image>. "
-                "Check that you opened the labeled-data folder these labels belong to."
+                "Your changes were not saved.\n\n"
+                "The labels file lists different images than the ones you have open:\n"
+                f"  In the labels file: {_row_as_path(old_example)}\n"
+                f"  Open in napari: {_row_as_path(new_example)}\n\n"
+                "Keep napari open so you don't lose your work.\n"
+                "If you opened the wrong folder, open the right one instead.\n"
+                "Otherwise, report this at https://github.com/DeepLabCut/napari-deeplabcut/issues "
+                "and include this message."
             )
 
     idx = df_old2.index.union(df_new2.index)

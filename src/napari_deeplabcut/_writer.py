@@ -34,7 +34,7 @@ def write_hdf_napari_dlc(path: str, data, attributes: dict) -> list[str]:
         raise KeypointsWriteError(str(e)) from e
     except ValueError as e:
         logger.exception("write_hdf_napari_dlc failed")
-        raise KeypointsWriteError("Could not save the keypoints. Details are in the log.") from e
+        raise KeypointsWriteError("Your changes were not saved. Details are in the log.") from e
     except Exception:
         logger.exception("write_hdf_napari_dlc failed")
         raise

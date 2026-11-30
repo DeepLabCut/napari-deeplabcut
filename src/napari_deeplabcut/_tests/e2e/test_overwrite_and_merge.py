@@ -348,7 +348,7 @@ def test_refused_write_is_reported_not_saved(
     qtbot.wait(200)
 
     assert len(warnings) == 1
-    assert warnings[0].startswith("Could not save")
+    assert "lists different images than the ones you have open" in warnings[0]
     assert viewer.status != "Data successfully saved"
     assert h5_path.read_bytes() == before
 

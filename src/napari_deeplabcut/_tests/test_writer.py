@@ -486,7 +486,7 @@ def test_write_hdf_refusal_is_not_a_value_error(tmp_path):
     }
     _add_source_io(metadata, root=root, kind=AnnotationKind.GT, source_name="CollectedData_me.h5")
 
-    with pytest.raises(KeypointsWriteError, match="do not match the images you have open") as excinfo:
+    with pytest.raises(KeypointsWriteError, match="lists different images than the ones you have open") as excinfo:
         _writer.write_hdf_napari_dlc("ignored.h5", np.array([[0.0, 1.0, 2.0]]), metadata)
 
     assert not isinstance(excinfo.value, ValueError)
@@ -502,5 +502,5 @@ def test_write_hdf_other_value_errors_are_reported_without_internals(monkeypatch
     with pytest.raises(KeypointsWriteError) as excinfo:
         _writer.write_hdf_napari_dlc("ignored.h5", np.zeros((0, 3)), {})
 
-    assert str(excinfo.value) == "Could not save the keypoints. Details are in the log."
+    assert str(excinfo.value) == "Your changes were not saved. Details are in the log."
     assert isinstance(excinfo.value.__cause__, ValueError)
