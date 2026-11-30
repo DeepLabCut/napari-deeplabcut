@@ -510,6 +510,10 @@ def complete_df_for_save(
     return df_copy
 
 
+def _row_as_path(row: object) -> str:
+    return "/".join(map(str, row)) if isinstance(row, tuple) else str(row)
+
+
 def merge_save_df(
     df_old: pd.DataFrame,
     df_new: pd.DataFrame,
@@ -560,12 +564,12 @@ def merge_save_df(
         overlap = df_old2.index.intersection(df_new2.index)
         if overlap.empty:
             raise ValueError(
-                "Cannot merge annotations because no annotation rows overlap between the "
-                "destination file and the incoming data after harmonization. "
-                "This usually means the annotations refer to different image paths/names "
-                "(e.g., a labeled-data folder was moved/renamed, or you are saving to a different dataset). "
-                f"Existing row example: {df_old2.index[0]!r}. "
-                f"Incoming row example: {df_new2.index[0]!r}."
+                "Could not save: the image paths in the labels file do not match the images you have open.\n\n"
+                f"In the labels file: {_row_as_path(df_old2.index[0])}\n"
+                f"Open in napari: {_row_as_path(df_new2.index[0])}\n\n"
+                "DeepLabCut expects paths like labeled-data/<video folder>/<image>. "
+                "Check that you opened the right labeled-data folder, "
+                "and that the labels file was not edited by hand or copied from another project."
             )
 
     idx = df_old2.index.union(df_new2.index)

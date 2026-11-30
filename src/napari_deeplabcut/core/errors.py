@@ -28,3 +28,7 @@ class AmbiguousSaveError(NapariDLCError):
 
 class UnresolvablePathError(NapariDLCError):
     """Raised when provenance exists but cannot be resolved to a concrete filesystem path."""
+
+
+class KeypointsWriteError(NapariDLCError):
+    """Raised when the keypoints writer refuses to write a layer."""

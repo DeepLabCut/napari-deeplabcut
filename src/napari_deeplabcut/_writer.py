@@ -7,6 +7,7 @@ from pathlib import Path
 from skimage.io import imsave
 from skimage.util import img_as_ubyte
 
+from napari_deeplabcut.core.errors import KeypointsWriteError
 from napari_deeplabcut.core.io import write_hdf
 
 logger = logging.getLogger(__name__)
@@ -28,6 +29,9 @@ def write_hdf_napari_dlc(path: str, data, attributes: dict) -> list[str]:
     logger.debug("write_hdf_napari_dlc ENTER path=%r", path)
     try:
         written = write_hdf(path, data, attributes)
+    except ValueError as e:
+        logger.exception("write_hdf_napari_dlc failed")
+        raise KeypointsWriteError(str(e)) from e
     except Exception:
         logger.exception("write_hdf_napari_dlc failed")
         raise

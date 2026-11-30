@@ -15,7 +15,7 @@ from qtpy.QtCore import Qt
 from qtpy.QtWidgets import QFileDialog, QInputDialog, QMessageBox
 
 from ...core.conflicts import compute_overwrite_report_for_points_save
-from ...core.errors import MissingProvenanceError
+from ...core.errors import KeypointsWriteError, MissingProvenanceError
 from ...core.io import is_video
 from ...core.layers import is_machine_layer
 from ...core.metadata import (
@@ -298,8 +298,16 @@ class PointsLayerSaveWorkflow:
 
         metadata_changed = save_metadata != dict(layer.metadata or {})
 
-        with _temporary_layer_metadata(layer, save_metadata):
-            self.viewer.layers.save("__dlc__.h5", selected=True, plugin="napari-deeplabcut")
+        try:
+            with _temporary_layer_metadata(layer, save_metadata):
+                written = self.viewer.layers.save("__dlc__.h5", selected=True, plugin="napari-deeplabcut")
+        except KeypointsWriteError as e:
+            QMessageBox.warning(self.parent, "Cannot save keypoints", str(e), QMessageBox.Ok)
+            return SaveOutcome(saved=False)
+
+        if not written:
+            QMessageBox.warning(self.parent, "Cannot save keypoints", "No file was written.", QMessageBox.Ok)
+            return SaveOutcome(saved=False)
 
         # Persist successful save-time metadata improvements into the live layer.
         if metadata_changed:
