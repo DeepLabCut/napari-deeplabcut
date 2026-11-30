@@ -10,7 +10,7 @@ from napari_deeplabcut import _writer
 from napari_deeplabcut.config.models import AnnotationKind, DLCHeaderModel
 from napari_deeplabcut.core import io
 from napari_deeplabcut.core.dataframes import guarantee_multiindex_rows
-from napari_deeplabcut.core.errors import MissingProvenanceError
+from napari_deeplabcut.core.errors import KeypointsWriteError, MissingProvenanceError
 
 rng = np.random.default_rng(42)
 
@@ -467,3 +467,27 @@ def test_write_hdf_gt_merge_persists_deleted_keypoint(tmp_path):
     # Present tail should be updated from napari [y, x] -> DLC [x, y].
     assert out.loc[row, ("me", "tail", "x")] == 31.0
     assert out.loc[row, ("me", "tail", "y")] == 41.0
+
+
+def test_write_hdf_refusal_is_not_a_value_error(tmp_path):
+    root = tmp_path / "proj"
+    root.mkdir()
+    cols = pd.MultiIndex.from_product([["me"], ["nose"], ["x", "y"]], names=["scorer", "bodyparts", "coords"])
+    gt_path = root / "CollectedData_me.h5"
+    df_gt = pd.DataFrame([[10.0, 20.0]], index=["other.png"], columns=cols)
+    guarantee_multiindex_rows(df_gt)
+    df_gt.to_hdf(gt_path, key="df_with_missing", mode="w")
+    before = gt_path.read_bytes()
+
+    metadata = {
+        "name": "CollectedData_me",
+        "properties": {"label": ["nose"], "id": [""], "likelihood": [1.0]},
+        "metadata": {"header": DLCHeaderModel(columns=cols), "paths": ["img000.png"], "root": str(root)},
+    }
+    _add_source_io(metadata, root=root, kind=AnnotationKind.GT, source_name="CollectedData_me.h5")
+
+    with pytest.raises(KeypointsWriteError, match="Could not save") as excinfo:
+        _writer.write_hdf_napari_dlc("ignored.h5", np.array([[0.0, 1.0, 2.0]]), metadata)
+
+    assert not isinstance(excinfo.value, ValueError)
+    assert gt_path.read_bytes() == before

@@ -318,6 +318,42 @@ def test_deletion_warning_triggers_when_existing_keypoint_is_removed(
 
 
 @pytest.mark.usefixtures("qtbot")
+def test_refused_write_is_reported_not_saved(
+    viewer, keypoint_controls, qtbot, tmp_path, overwrite_confirm, monkeypatch
+):
+    """Rows keyed outside ``labeled-data`` cannot be merged; the save must say so instead of reporting success."""
+    warnings = []
+    monkeypatch.setattr(
+        "napari_deeplabcut.ui.ui_dialogs.save.QMessageBox.warning",
+        lambda parent, title, text, *args, **kwargs: warnings.append(text),
+    )
+
+    _, _, labeled_folder, h5_path = _make_minimal_dlc_project(tmp_path)
+    df = pd.read_hdf(h5_path, key="df_with_missing")
+    df.index = pd.MultiIndex.from_tuples([("project", *row[1:]) for row in df.index])
+    df.to_hdf(h5_path, key="df_with_missing", mode="w")
+    before = h5_path.read_bytes()
+
+    viewer.window.add_dock_widget(keypoint_controls, name="Keypoint controls", area="right")
+    viewer.open(str(labeled_folder), plugin="napari-deeplabcut")
+    qtbot.waitUntil(lambda: len(viewer.layers) >= 2, timeout=10_000)
+    qtbot.wait(200)
+
+    points = _get_points_layer_with_data(viewer)
+    points.selected_data = set(range(len(points.data)))
+    points.remove_selected()
+    viewer.layers.selection.active = points
+
+    keypoint_controls._save_layers_dialog(selected=True)
+    qtbot.wait(200)
+
+    assert len(warnings) == 1
+    assert warnings[0].startswith("Could not save")
+    assert viewer.status != "Data successfully saved"
+    assert h5_path.read_bytes() == before
+
+
+@pytest.mark.usefixtures("qtbot")
 def test_overwrite_warning_cancel_aborts_write(viewer, keypoint_controls, qtbot, tmp_path, overwrite_confirm):
     """
     If overwrite confirmation is requested and user cancels, file must remain unchanged.
