@@ -486,8 +486,21 @@ def test_write_hdf_refusal_is_not_a_value_error(tmp_path):
     }
     _add_source_io(metadata, root=root, kind=AnnotationKind.GT, source_name="CollectedData_me.h5")
 
-    with pytest.raises(KeypointsWriteError, match="Could not save") as excinfo:
+    with pytest.raises(KeypointsWriteError, match="do not match the images you have open") as excinfo:
         _writer.write_hdf_napari_dlc("ignored.h5", np.array([[0.0, 1.0, 2.0]]), metadata)
 
     assert not isinstance(excinfo.value, ValueError)
     assert gt_path.read_bytes() == before
+
+
+def test_write_hdf_other_value_errors_are_reported_without_internals(monkeypatch):
+    def fail(*args, **kwargs):
+        raise ValueError("Length of names must match number of levels in MultiIndex.")
+
+    monkeypatch.setattr(_writer, "write_hdf", fail)
+
+    with pytest.raises(KeypointsWriteError) as excinfo:
+        _writer.write_hdf_napari_dlc("ignored.h5", np.zeros((0, 3)), {})
+
+    assert str(excinfo.value) == "Could not save the keypoints. Details are in the log."
+    assert isinstance(excinfo.value.__cause__, ValueError)

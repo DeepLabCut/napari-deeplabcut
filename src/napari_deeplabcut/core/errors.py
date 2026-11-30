@@ -32,3 +32,7 @@ class UnresolvablePathError(NapariDLCError):
 
 class KeypointsWriteError(NapariDLCError):
     """Raised when the keypoints writer refuses to write a layer."""
+
+
+class UnmatchedImagePathsError(ValueError):
+    """Raised when no row of the labels file matches an open image."""

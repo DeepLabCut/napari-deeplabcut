@@ -19,6 +19,7 @@ from napari_deeplabcut.core.dataframes import (
     merge_multiple_scorers,
     merge_save_df,
 )
+from napari_deeplabcut.core.errors import UnmatchedImagePathsError
 from napari_deeplabcut.core.schemas import PointsWriteInputModel
 
 # -----------------------------------------------------------------------------
@@ -742,8 +743,30 @@ def test_merge_save_df_merge_refuses_no_row_overlap_after_harmonization():
         columns=cols,
     )
 
-    with pytest.raises(ValueError, match="Could not save"):
+    with pytest.raises(UnmatchedImagePathsError, match="Could not save"):
         merge_save_df(df_old, df_new, nan_clears_existing=True)
+
+
+def test_merge_save_df_no_overlap_shows_paths_of_the_same_image():
+    cols = cols_4level(scorer="S", individuals=("",), bodyparts=("nose",), coords=("x", "y"))
+    df_old = pd.DataFrame(
+        [[1.0, 2.0], [3.0, 4.0]],
+        index=pd.MultiIndex.from_tuples([("project", "test", "img009.png"), ("project", "test", "img000.png")]),
+        columns=cols,
+    )
+    df_new = pd.DataFrame(
+        [[np.nan, np.nan], [np.nan, np.nan]],
+        index=pd.MultiIndex.from_tuples(
+            [("labeled-data", "test", "img000.png"), ("labeled-data", "test", "img005.png")]
+        ),
+        columns=cols,
+    )
+
+    with pytest.raises(UnmatchedImagePathsError) as excinfo:
+        merge_save_df(df_old, df_new, nan_clears_existing=True)
+
+    assert "In the labels file: project/test/img000.png\n" in str(excinfo.value)
+    assert "Open in napari: labeled-data/test/img000.png\n" in str(excinfo.value)
 
 
 # -----------------------------------------------------------------------------
