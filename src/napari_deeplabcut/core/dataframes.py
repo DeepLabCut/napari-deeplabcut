@@ -582,10 +582,9 @@ def merge_save_df(
                 "The labels file lists different images than the ones you have open:\n"
                 f"  In the labels file: {_row_as_path(old_example)}\n"
                 f"  Open in napari: {_row_as_path(new_example)}\n\n"
-                "Keep napari open so you don't lose your work.\n"
-                "If you opened the wrong folder, open the right one instead.\n"
-                "Otherwise, report this at https://github.com/DeepLabCut/napari-deeplabcut/issues "
-                "and include this message."
+                "If you opened the wrong folder, open the right one and redo your changes there.\n"
+                "Otherwise, keep napari open so you don't lose your work, and report this at "
+                "https://github.com/DeepLabCut/napari-deeplabcut/issues including this message."
             )
 
     idx = df_old2.index.union(df_new2.index)
