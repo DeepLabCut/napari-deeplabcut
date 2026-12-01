@@ -18,6 +18,7 @@ from qtpy.QtWidgets import QFileDialog, QInputDialog, QMessageBox
 from ...core.conflicts import compute_overwrite_report_for_points_save
 from ...core.errors import KeypointsWriteError, MissingProvenanceError
 from ...core.io import is_video
+from ...core.layer_versioning import mark_layer_presentation_changed
 from ...core.layers import is_machine_layer
 from ...core.metadata import (
     MergePolicy,
@@ -43,6 +44,7 @@ from ...core.provenance import (
 )
 from ...core.sidecar import get_default_scorer, set_default_scorer
 from ...core.trails import safe_folder_anchor_from_points_layer
+from ...tracking.core.merge import TrackingMergePolicy, apply_tracking_merge, preview_tracking_merge
 from ..dialogs import (
     ProjectConfigPromptAction,
     load_scorer_from_config,
@@ -326,11 +328,22 @@ class PointsLayerSaveWorkflow:
         self._persist_folder_ui_state_for_layers([layer])
 
         if is_machine_layer(layer) and layer.metadata.get("save_target"):
-            self._open_promoted_labels(Path(written[0]))
+            self._open_promoted_labels(layer, Path(written[0]))
 
         return SaveOutcome(saved=True, status_message="Data successfully saved")
 
-    def _open_promoted_labels(self, labels_path: Path) -> None:
+    def _apply_promotion_to_open_labels(self, machine_layer: Points, labels_layer: Points) -> bool:
+        preview = preview_tracking_merge(machine_layer, labels_layer, policy=TrackingMergePolicy.FILL_MISSING)
+        if not preview.is_valid:
+            self.logger.warning("Could not update %r after promotion: %s", labels_layer.name, preview.invalid_reason)
+            return False
+        if not preview.append_source_indices and not preview.overwrite_source_indices:
+            return True
+        labels_layer.data, labels_layer.features = apply_tracking_merge(machine_layer, labels_layer, preview=preview)
+        mark_layer_presentation_changed(labels_layer)
+        return True
+
+    def _open_promoted_labels(self, machine_layer: Points, labels_path: Path) -> None:
         labels_layer = next(
             (
                 ly
@@ -344,18 +357,28 @@ class PointsLayerSaveWorkflow:
             new_layers = self.viewer.open(str(labels_path), plugin="napari-deeplabcut")
             labels_layer = next((ly for ly in new_layers if isinstance(ly, Points)), None)
 
-        gt_target = f"the {labels_layer.name} layer" if labels_layer is not None else labels_path.name
-        opened_note = (
-            f" and opened as the {labels_layer.name} layer" if missing_gt_layer and labels_layer is not None else ""
-        )
+        rule = "Note that saving in the machine labels layer can only add or update labels."
+        if not missing_gt_layer and self._apply_promotion_to_open_labels(machine_layer, labels_layer):
+            text = (
+                f"Your edits were saved to {labels_path.name}, and the {labels_layer.name} layer was updated.\n\n"
+                f"{rule} If you need to delete keypoints, please edit the {labels_layer.name} layer directly."
+            )
+        elif not missing_gt_layer:
+            text = (
+                f"Your edits were saved to {labels_path.name}.\n\n"
+                f"The {labels_layer.name} layer does not show them yet. Close it and open {labels_path.name} again "
+                "before editing it; saving it as it is would remove the new labels.\n\n"
+                f"{rule}"
+            )
+        else:
+            gt_target = f"the {labels_layer.name} layer" if labels_layer is not None else labels_path.name
+            opened_note = f" and opened as the {labels_layer.name} layer" if labels_layer is not None else ""
+            text = (
+                f"Your edits were saved to {labels_path.name}{opened_note}.\n\n"
+                f"{rule} If you need to delete keypoints, please edit {gt_target} directly."
+            )
 
-        QMessageBox.information(
-            self.parent,
-            "Labels saved",
-            f"Your edits were saved to {labels_path.name}{opened_note}.\n\n"
-            "Note that saving in the machine labels layer can only add or update labels. "
-            f"If you need to delete keypoints, please edit {gt_target} directly.",
-        )
+        QMessageBox.information(self.parent, "Labels saved", text)
 
     # ------------------------------------------------------------------ #
     # Multi-layer / generic save                                         #

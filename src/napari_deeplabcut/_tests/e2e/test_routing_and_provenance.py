@@ -1231,4 +1231,51 @@ def test_promotion_save_opens_the_labels_file_where_deletions_persist(
     delete_frame_and_save(machine, 1)
 
     assert [ly.name for ly in viewer.layers if isinstance(ly, Points)].count("CollectedData_John") == 1
-    assert infos[-1].startswith("Your edits were saved to CollectedData_John.h5.\n\n")
+    assert infos[-1].startswith(
+        "Your edits were saved to CollectedData_John.h5, and the CollectedData_John layer was updated.\n\n"
+    )
+
+
+@pytest.mark.usefixtures("qtbot")
+def test_promotion_save_updates_an_open_labels_layer(
+    viewer, keypoint_controls, qtbot, tmp_path, overwrite_confirm, monkeypatch
+):
+    overwrite_confirm.capture()
+    monkeypatch.setattr("napari_deeplabcut.ui.ui_dialogs.save.QMessageBox.information", lambda *args, **kwargs: None)
+
+    images = ("img000.png", "img001.png")
+    project = tmp_path / "project"
+    labeled = _write_frames(project / "labeled-data" / "test", images)
+    _write_dlc_config(project, scorer="John")
+    rows = pd.MultiIndex.from_tuples([("labeled-data", "test", name) for name in images])
+
+    def write(path, scorer, values):
+        cols = pd.MultiIndex.from_product(
+            [[scorer], ["bodypart1", "bodypart2"], ["x", "y"]], names=["scorer", "bodyparts", "coords"]
+        )
+        pd.DataFrame(values, index=rows, columns=cols).to_hdf(path, key="df_with_missing", mode="w")
+
+    gt_path = labeled / "CollectedData_John.h5"
+    write(gt_path, "John", [[10.0, 20.0, 30.0, 40.0], [np.nan] * 4])
+    write(labeled / "machinelabels-iter0.h5", "machine", [[np.nan] * 4, [11.0, 21.0, 31.0, 41.0]])
+
+    viewer.window.add_dock_widget(keypoint_controls, name="Keypoint controls", area="right")
+    viewer.open(str(labeled), plugin="napari-deeplabcut")
+    qtbot.waitUntil(lambda: len([ly for ly in viewer.layers if isinstance(ly, Points)]) >= 2, timeout=10_000)
+    qtbot.wait(200)
+    labels = next(ly for ly in viewer.layers if ly.name == "CollectedData_John")
+    machine = next(ly for ly in viewer.layers if ly.name == "machinelabels-iter0")
+
+    viewer.layers.selection.active = machine
+    keypoint_controls._save_layers_dialog(selected=True)
+    qtbot.wait(200)
+
+    assert sorted(np.asarray(labels.data)[:, 0].astype(int).tolist()) == [0, 0, 1, 1]
+
+    viewer.layers.selection.active = labels
+    keypoint_controls._save_layers_dialog(selected=True)
+    qtbot.wait(200)
+
+    post = pd.read_hdf(gt_path, key="df_with_missing")
+    assert post.notna().all().all(), post
+    assert all(call.get("n_deletions", 0) == 0 for call in overwrite_confirm.calls)
