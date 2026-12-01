@@ -1219,8 +1219,8 @@ def test_promotion_save_opens_the_labels_file_where_deletions_persist(
     assert len(opened) == 1
     assert infos == [
         "Your edits were saved to CollectedData_John.h5 and opened as the CollectedData_John layer.\n\n"
-        "Note that saving the machine labels can only add or update labels, "
-        "if you need to delete keypoints, please edit the CollectedData_John layer directly."
+        "Note that saving in the machine labels layer can only add or update labels. "
+        "If you need to delete keypoints, please edit the CollectedData_John layer directly."
     ]
 
     delete_frame_and_save(opened[0], 1)
