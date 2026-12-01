@@ -354,6 +354,37 @@ def test_refused_write_is_reported_not_saved(
 
 
 @pytest.mark.usefixtures("qtbot")
+def test_save_writing_no_file_is_reported_not_saved(
+    viewer, keypoint_controls, qtbot, tmp_path, overwrite_confirm, monkeypatch
+):
+    """napari returns no paths when it finds no writer; the save must say so instead of reporting success."""
+    warnings = []
+    monkeypatch.setattr(
+        "napari_deeplabcut.ui.ui_dialogs.save.QMessageBox.warning",
+        lambda parent, title, text, *args, **kwargs: warnings.append(text),
+    )
+
+    _, _, labeled_folder, h5_path = _make_minimal_dlc_project(tmp_path)
+    before = h5_path.read_bytes()
+
+    viewer.window.add_dock_widget(keypoint_controls, name="Keypoint controls", area="right")
+    viewer.open(str(labeled_folder), plugin="napari-deeplabcut")
+    qtbot.waitUntil(lambda: len(viewer.layers) >= 2, timeout=10_000)
+    qtbot.wait(200)
+
+    points = _get_points_layer_with_data(viewer)
+    viewer.layers.selection.active = points
+    monkeypatch.setattr(viewer.layers, "save", lambda *args, **kwargs: [])
+
+    keypoint_controls._save_layers_dialog(selected=True)
+    qtbot.wait(200)
+
+    assert warnings == ["No file was written."]
+    assert viewer.status != "Data successfully saved"
+    assert h5_path.read_bytes() == before
+
+
+@pytest.mark.usefixtures("qtbot")
 def test_overwrite_warning_cancel_aborts_write(viewer, keypoint_controls, qtbot, tmp_path, overwrite_confirm):
     """
     If overwrite confirmation is requested and user cancels, file must remain unchanged.
