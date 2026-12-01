@@ -28,6 +28,7 @@ def _auto_accept_qmessagebox(monkeypatch):
     """Prevent any QMessageBox modal dialogs from blocking tests."""
     monkeypatch.setattr(QMessageBox, "warning", lambda *args, **kwargs: QMessageBox.Yes)
     monkeypatch.setattr(QMessageBox, "question", lambda *args, **kwargs: QMessageBox.Yes)
+    monkeypatch.setattr(QMessageBox, "information", lambda *args, **kwargs: QMessageBox.Ok)
 
 
 @pytest.fixture

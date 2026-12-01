@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -83,6 +84,15 @@ def _prompt_for_scorer(parent_widget, *, anchor: str, suggested: str) -> str | N
     if not scorer:
         return None
     return scorer
+
+
+def _is_same_file(candidate: object, path: Path) -> bool:
+    if not candidate:
+        return False
+    try:
+        return os.path.samefile(str(candidate), path)
+    except OSError:
+        return False
 
 
 def _replace_layer_metadata_in_place(layer: Points, metadata: dict) -> None:
@@ -315,7 +325,37 @@ class PointsLayerSaveWorkflow:
 
         self._persist_folder_ui_state_for_layers([layer])
 
+        if is_machine_layer(layer) and layer.metadata.get("save_target"):
+            self._open_promoted_labels(Path(written[0]))
+
         return SaveOutcome(saved=True, status_message="Data successfully saved")
+
+    def _open_promoted_labels(self, labels_path: Path) -> None:
+        labels_layer = next(
+            (
+                ly
+                for ly in self.viewer.layers
+                if isinstance(ly, Points) and _is_same_file(ly.metadata.get("source_h5"), labels_path)
+            ),
+            None,
+        )
+        missing_gt_layer = labels_layer is None
+        if missing_gt_layer:
+            new_layers = self.viewer.open(str(labels_path), plugin="napari-deeplabcut")
+            labels_layer = next((ly for ly in new_layers if isinstance(ly, Points)), None)
+
+        gt_target = f"the {labels_layer.name} layer" if labels_layer is not None else labels_path.name
+        opened_note = (
+            f" and opened as the {labels_layer.name} layer" if missing_gt_layer and labels_layer is not None else ""
+        )
+
+        QMessageBox.information(
+            self.parent,
+            "Labels saved",
+            f"Your edits were saved to {labels_path.name}{opened_note}.\n\n"
+            "Note that saving in the machine labels layer can only add or update labels. "
+            f"If you need to delete keypoints, please edit {gt_target} directly.",
+        )
 
     # ------------------------------------------------------------------ #
     # Multi-layer / generic save                                         #

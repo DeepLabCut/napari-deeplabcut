@@ -17,6 +17,8 @@ from .utils import (
     _make_project_config_and_frames_no_gt,
     _set_or_add_bodypart_xy,
     _snapshot_coords,
+    _write_dlc_config,
+    _write_frames,
     file_sig,
 )
 
@@ -448,6 +450,7 @@ def test_promotion_first_save_skip_config_then_prompt_scorer_and_create_sidecar(
     qtbot.wait(200)
     assert "save_target" in machine_layer.metadata, machine_layer.metadata.keys()
 
+    viewer.layers.selection.active = machine_layer
     keypoint_controls._save_layers_dialog(selected=True)
     qtbot.wait(200)
 
@@ -519,6 +522,7 @@ def test_promotion_second_save_skip_config_then_use_sidecar_without_scorer_promp
     machine_post = pd.read_hdf(machine_path, key="df_with_missing")
     pd.testing.assert_frame_equal(machine_pre, machine_post)
 
+    viewer.layers.selection.active = machine_layer
     controls._save_layers_dialog(selected=True)
     qtbot.wait(200)
 
@@ -1172,3 +1176,59 @@ def test_projectless_folder_save_refuses_unresolved_outside_paths(
 
     assert not (external_folder / "CollectedData_John.h5").exists()
     assert not (external_folder / "CollectedData_John.csv").exists()
+
+
+@pytest.mark.usefixtures("qtbot")
+def test_promotion_save_opens_the_labels_file_where_deletions_persist(
+    viewer, keypoint_controls, qtbot, tmp_path, overwrite_confirm, monkeypatch
+):
+    infos = []
+    monkeypatch.setattr(
+        "napari_deeplabcut.ui.ui_dialogs.save.QMessageBox.information",
+        lambda parent, title, text, *args, **kwargs: infos.append(text),
+    )
+
+    project = tmp_path / "project"
+    labeled = _write_frames(project / "labeled-data" / "test", ("img000.png", "img001.png"))
+    _write_dlc_config(project, scorer="John")
+    cols = pd.MultiIndex.from_product(
+        [["machine"], ["bodypart1", "bodypart2"], ["x", "y"]], names=["scorer", "bodyparts", "coords"]
+    )
+    rows = pd.MultiIndex.from_tuples([("labeled-data", "test", name) for name in ("img000.png", "img001.png")])
+    pd.DataFrame([[10.0, 20.0, 30.0, 40.0], [11.0, 21.0, 31.0, 41.0]], index=rows, columns=cols).to_hdf(
+        labeled / "machinelabels-iter0.h5", key="df_with_missing", mode="w"
+    )
+
+    viewer.window.add_dock_widget(keypoint_controls, name="Keypoint controls", area="right")
+    viewer.open(str(labeled), plugin="napari-deeplabcut")
+    qtbot.waitUntil(lambda: any(ly.name == "machinelabels-iter0" for ly in viewer.layers), timeout=10_000)
+    qtbot.wait(200)
+    machine = next(ly for ly in viewer.layers if ly.name == "machinelabels-iter0")
+
+    def delete_frame_and_save(layer, frame):
+        layer.selected_data = set(np.flatnonzero(np.asarray(layer.data)[:, 0] == frame).tolist())
+        layer.remove_selected()
+        viewer.layers.selection.active = layer
+        keypoint_controls._save_layers_dialog(selected=True)
+        qtbot.wait(200)
+
+    delete_frame_and_save(machine, 0)
+
+    gt_path = labeled / "CollectedData_John.h5"
+    opened = [ly for ly in viewer.layers if isinstance(ly, Points) and ly.name == "CollectedData_John"]
+    assert len(opened) == 1
+    assert infos == [
+        "Your edits were saved to CollectedData_John.h5 and opened as the CollectedData_John layer.\n\n"
+        "Note that saving the machine labels can only add or update labels, "
+        "if you need to delete keypoints, please edit the CollectedData_John layer directly."
+    ]
+
+    delete_frame_and_save(opened[0], 1)
+
+    post = pd.read_hdf(gt_path, key="df_with_missing")
+    assert post.isna().all().all(), post
+
+    delete_frame_and_save(machine, 1)
+
+    assert [ly.name for ly in viewer.layers if isinstance(ly, Points)].count("CollectedData_John") == 1
+    assert infos[-1].startswith("Your edits were saved to CollectedData_John.h5.\n\n")
