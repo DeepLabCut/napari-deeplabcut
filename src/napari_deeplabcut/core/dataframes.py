@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 
 from napari_deeplabcut.config.models import ConflictEntry, OverwriteConflictReport, PointsMetadata
+from napari_deeplabcut.core.errors import UnmatchedImagePathsError
 from napari_deeplabcut.core.schemas import DLCHeaderModel, PointsWriteInputModel
 
 logger = logging.getLogger(__name__)
@@ -510,6 +511,22 @@ def complete_df_for_save(
     return df_copy
 
 
+def _row_as_path(row: object) -> str:
+    return "/".join(map(str, row)) if isinstance(row, tuple) else str(row)
+
+
+def _image_name(row: object) -> str:
+    return str(row[-1]) if isinstance(row, tuple) else str(row)
+
+
+def _example_rows(old_index: pd.Index, new_index: pd.Index) -> tuple[object, object]:
+    new_by_image = {_image_name(row): row for row in new_index}
+    for row in old_index:
+        if _image_name(row) in new_by_image:
+            return row, new_by_image[_image_name(row)]
+    return old_index[0], new_index[0]
+
+
 def merge_save_df(
     df_old: pd.DataFrame,
     df_new: pd.DataFrame,
@@ -536,7 +553,7 @@ def merge_save_df(
         indexes, with ``df_new`` applied according to ``nan_clears_existing``.
 
     Raises:
-        ValueError: If ``nan_clears_existing=True`` and row indexes in ``df_old``
+        UnmatchedImagePathsError: If ``nan_clears_existing=True`` and row indexes in ``df_old``
             and ``df_new`` do not overlap after harmonization. This guards against
             accidental destructive saves when incoming data does not cover any
             existing rows.
@@ -559,13 +576,15 @@ def merge_save_df(
     if nan_clears_existing and len(df_new2.index) and len(df_old2.index):
         overlap = df_old2.index.intersection(df_new2.index)
         if overlap.empty:
-            raise ValueError(
-                "Cannot merge annotations because no annotation rows overlap between the "
-                "destination file and the incoming data after harmonization. "
-                "This usually means the annotations refer to different image paths/names "
-                "(e.g., a labeled-data folder was moved/renamed, or you are saving to a different dataset). "
-                f"Existing row example: {df_old2.index[0]!r}. "
-                f"Incoming row example: {df_new2.index[0]!r}."
+            old_example, new_example = _example_rows(df_old2.index, df_new2.index)
+            raise UnmatchedImagePathsError(
+                "Your changes were not saved.\n\n"
+                "The labels file lists different images than the ones you have open:\n"
+                f"  In the labels file: {_row_as_path(old_example)}\n"
+                f"  Open in napari: {_row_as_path(new_example)}\n\n"
+                "If you opened the wrong folder, open the right one and redo your changes there.\n"
+                "Otherwise, keep napari open so you don't lose your work, and report this at "
+                "https://github.com/DeepLabCut/napari-deeplabcut/issues including this message."
             )
 
     idx = df_old2.index.union(df_new2.index)
