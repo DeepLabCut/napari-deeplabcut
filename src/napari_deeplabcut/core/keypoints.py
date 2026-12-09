@@ -6,15 +6,16 @@ from collections.abc import Callable, Sequence
 from enum import auto
 
 import numpy as np
+from dlccore.io.labeled_data import LabeledDataDescriptor
 from matplotlib import colormaps as mpl_colormaps
 from napari.layers import Points
 from napari.utils import colormaps
 from pydantic import ValidationError
 from scipy.spatial import cKDTree
 
-from napari_deeplabcut.config.models import DLCHeaderModel
+from napari_deeplabcut.core.layer_keypoints import id_names, keypoint_pairs, label_names
 from napari_deeplabcut.core.metadata import read_points_meta
-from napari_deeplabcut.misc import CycleEnum, HeaderLike
+from napari_deeplabcut.misc import CycleEnum
 from napari_deeplabcut.utils.deprecations import deprecated
 
 logger = logging.getLogger(__name__)
@@ -27,9 +28,9 @@ class LayerUnavailableError(RuntimeError):
 @deprecated(details="Unused currently, should be removed.")
 def _validate_points_meta_best_effort(layer) -> bool:
     """
-    We drop header + controls during validation to avoid runtime-object issues.
+    We drop the descriptor + controls during validation to avoid runtime-object issues.
     """
-    res = read_points_meta(layer, migrate_legacy=True, drop_controls=True, drop_header=True)
+    res = read_points_meta(layer, migrate_legacy=True, drop_controls=True, drop_descriptor=True)
     if isinstance(res, ValidationError):
         logger.debug("Points metadata invalid for layer=%r: %s", getattr(layer, "name", layer), res)
         return False
@@ -96,7 +97,7 @@ class KeypointStore:
     ):
         self.viewer = viewer
         self._keypoints = []
-        self._header: DLCHeaderModel | None = None
+        self._descriptor: LabeledDataDescriptor | None = None
 
         self._layer_id: int | None = None
         self._resolve_layer_by_id = resolve_layer_by_id
@@ -105,7 +106,7 @@ class KeypointStore:
         # Fallback if no resolver is provided
         self._layer_ref: weakref.ReferenceType[Points] | None = None
 
-        self.layer = layer  # Use the setter to initialize keypoints and header
+        self.layer = layer  # Use the setter to initialize keypoints and descriptor
 
         if reset_step:
             self.viewer.dims.set_current_step(0, 0)
@@ -203,36 +204,35 @@ class KeypointStore:
         self._layer_ref = weakref.ref(layer)
 
         # Avoid repeated validated metadata reads when rebinding the same live layer.
-        # NOTE: metadata/header may have changed even when layer is the same,
-        # therefore this is unsafe. Properly skipping would require checking header signatures
+        # NOTE: metadata/descriptor may have changed even when layer is the same,
+        # therefore this is unsafe. Properly skipping would require checking descriptors
         # if same_layer:
         #     logger.debug(
-        #         "Skipping KeypointStore header refresh for same layer_id=%r name=%r",
+        #         "Skipping KeypointStore descriptor refresh for same layer_id=%r name=%r",
         #         self._layer_id,
         #         getattr(layer, "name", layer),
         #     )
         #     return
 
-        self._refresh_header_from_layer(layer)
+        self._refresh_descriptor_from_layer(layer)
 
-    def _refresh_header_from_layer(self, layer: Points) -> None:
-        res = read_points_meta(layer, migrate_legacy=True, drop_controls=True, drop_header=False)
-        if isinstance(res, ValidationError) or res.header is None:
-            self._header = None
+    def _refresh_descriptor_from_layer(self, layer: Points) -> None:
+        res = read_points_meta(layer, migrate_legacy=True, drop_controls=True, drop_descriptor=False)
+        if isinstance(res, ValidationError) or res.descriptor is None:
+            self._descriptor = None
             self._keypoints = []
             return
 
-        self._header = res.header
-        pairs = self._header.form_individual_bodypart_pairs()
-        self._keypoints = [Keypoint(label, id_) for id_, label in pairs]
+        self._descriptor = res.descriptor
+        self._keypoints = [Keypoint(label, id_) for id_, label in keypoint_pairs(self._descriptor)]
 
     @property
     def labels(self) -> list[str]:
-        return self._header.bodyparts if self._header is not None else []
+        return label_names(self._descriptor) if self._descriptor is not None else []
 
     @property
     def ids(self) -> list[str]:
-        return self._header.individuals if self._header is not None else []
+        return id_names(self._descriptor) if self._descriptor is not None else []
 
     @property
     def current_step(self):
@@ -574,17 +574,17 @@ def build_color_cycle(n_colors: int, colormap: str | None = "viridis") -> np.nda
     return _sample_continuous_colormap(cmap, n_colors)
 
 
-def build_color_cycles(header: HeaderLike, colormap: str | None = "viridis"):
+def build_color_cycles(descriptor: LabeledDataDescriptor, colormap: str | None = "viridis"):
     """
-    Build categorical label/id color mappings from a DLC-style header.
+    Build categorical label/id color mappings from the layer's descriptor.
 
     Notes
     -----
-    - bodyparts always preserve header order
-    - individuals preserve header order, excluding blank single-animal placeholders
+    - labels (bodyparts, then unique bodyparts) and individuals keep the descriptor's order
+    - points with no individual (id "") have no id color
     """
-    bodyparts = [str(x) for x in header.bodyparts]
-    individuals = [str(x) for x in header.individuals if str(x) != ""]
+    bodyparts = label_names(descriptor)
+    individuals = list(descriptor.individuals)
 
     label_colors = build_color_cycle(len(bodyparts), colormap)
     id_colors = build_color_cycle(len(individuals), colormap)

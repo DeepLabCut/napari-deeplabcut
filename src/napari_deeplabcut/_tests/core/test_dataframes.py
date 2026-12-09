@@ -4,22 +4,20 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from napari_deeplabcut.config.models import DLCHeaderModel, PointsMetadata
+from napari_deeplabcut.config.models import PointsMetadata
 from napari_deeplabcut.core.dataframes import (
     align_old_new,
     build_overwrite_conflict_report,
-    complete_df_for_save,
-    drop_likelihood_columns,
-    form_df_from_validated,
     guarantee_multiindex_rows,
     harmonize_keypoint_column_index,
     harmonize_keypoint_row_index,
     keypoint_conflicts,
     keypoint_deletions,
-    merge_multiple_scorers,
     merge_save_df,
 )
-from napari_deeplabcut.core.schemas import PointsWriteInputModel
+from napari_deeplabcut.core.io import layer_save_table, save_descriptor
+
+from ..conftest import make_descriptor
 
 # -----------------------------------------------------------------------------
 # Helpers: create DLC-like column MultiIndex
@@ -40,30 +38,6 @@ def cols_4level(scorer="S", individuals=("",), bodyparts=("bp1",), coords=("x", 
         [[scorer], list(individuals), list(bodyparts), list(coords)],
         names=["scorer", "individuals", "bodyparts", "coords"],
     )
-
-
-def make_points_ctx(
-    *,
-    header_cols: pd.MultiIndex,
-    scorer: str = "S",
-    # napari points data: [frame, y, x]
-    points_data: np.ndarray,
-    labels: list[str],
-    ids: list[str],
-    likelihood: list[float] | None = None,
-    paths: list[str] | None = None,
-) -> PointsWriteInputModel:
-    """Build a real PointsWriteInputModel from schemas.py."""
-    meta = PointsMetadata(
-        header=DLCHeaderModel(columns=header_cols),
-        paths=paths,
-    )
-    ctx = PointsWriteInputModel(
-        points={"data": points_data},
-        meta=meta,
-        props={"label": labels, "id": ids, "likelihood": likelihood},
-    )
-    return ctx
 
 
 # -----------------------------------------------------------------------------
@@ -305,282 +279,6 @@ def test_harmonize_keypoint_row_index_collapses_to_basename_when_overlap_high():
     assert isinstance(a.index, pd.MultiIndex) and isinstance(b.index, pd.MultiIndex)
     assert a.index.nlevels == b.index.nlevels == 1
     assert a.index.to_list()[0][0] == "img000.png"
-
-
-# -----------------------------------------------------------------------------
-# 6) merge_multiple_scorers
-# -----------------------------------------------------------------------------
-
-
-def test_merge_multiple_scorers_picks_highest_likelihood_when_present():
-    """
-    DLC output often includes likelihood per keypoint, per frame. [1](https://github.com/DeepLabCut/DeepLabCut/issues/3072)
-    If multiple scorers exist, merge should keep the max-likelihood annotation.
-    """
-    cols = pd.MultiIndex.from_product(
-        [["A", "B"], ["bp1"], ["x", "y", "likelihood"]],
-        names=["scorer", "bodyparts", "coords"],
-    )
-    df = pd.DataFrame(
-        [
-            [10, 20, 0.1, 100, 200, 0.9],  # frame0 -> pick B
-            [11, 21, 0.8, 101, 201, 0.2],  # frame1 -> pick A
-        ],
-        columns=cols,
-        index=[0, 1],
-    )
-
-    out = merge_multiple_scorers(df)
-    assert out.shape == (2, 3)
-    assert np.allclose(out.to_numpy()[0], [100, 200, 0.9], equal_nan=True)
-    assert np.allclose(out.to_numpy()[1], [11, 21, 0.8], equal_nan=True)
-
-
-def test_merge_multiple_scorers_all_nan_likelihood_does_not_crash():
-    cols = pd.MultiIndex.from_product(
-        [["A", "B"], ["bp1"], ["x", "y", "likelihood"]],
-        names=["scorer", "bodyparts", "coords"],
-    )
-    df = pd.DataFrame([[np.nan] * 6], columns=cols, index=[0])
-
-    out = merge_multiple_scorers(df)
-    assert out.shape == (1, 3)
-    assert np.isnan(out.to_numpy()).all()
-
-
-def test_merge_multiple_scorers_without_likelihood_picks_first_scorer():
-    cols = pd.MultiIndex.from_product(
-        [["A", "B"], ["bp1"], ["x", "y"]],
-        names=["scorer", "bodyparts", "coords"],
-    )
-    df = pd.DataFrame([[10, 20, 100, 200]], columns=cols, index=[0])
-    out = merge_multiple_scorers(df)
-
-    assert set(out.columns.get_level_values("scorer")) == {"A"}
-    assert out.to_numpy().tolist() == [[10, 20]]
-
-
-# -----------------------------------------------------------------------------
-# 7) form_df_from_validated (writer-facing) using real schemas
-# -----------------------------------------------------------------------------
-
-
-def test_form_df_from_validated_writes_xy_in_dlc_order_and_maps_paths_index():
-    """
-    PointsDataModel converts napari [frame,y,x] -> DLC [x,y].
-    When meta.paths is present, df index should be replaced with those path keys.
-    """
-    header = cols_4level(scorer="S", individuals=("",), bodyparts=("bp1",), coords=("x", "y"))
-    ctx = make_points_ctx(
-        header_cols=header,
-        points_data=np.array([[0.0, 44.0, 55.0]]),  # frame=0, y=44, x=55
-        labels=["bp1"],
-        ids=[""],
-        likelihood=None,
-        paths=["labeled-data/test/img000.png"],
-    )
-
-    df = form_df_from_validated(ctx)
-
-    # Index should become path string (then guarantee_multiindex_rows may split it)
-    assert isinstance(df.index, pd.MultiIndex)
-    assert df.index.to_list()[0][-1] == "img000.png"
-
-    # Ensure x,y written correctly
-    # Column selection: (scorer, individuals, bodyparts, coords)
-    assert df.loc[df.index[0], ("S", "", "bp1", "x")] == 55.0
-    assert df.loc[df.index[0], ("S", "", "bp1", "y")] == 44.0
-
-
-def test_form_df_from_validated_accepts_3level_header_and_preserves_values():
-    """
-    DLC still uses both 3-level (single-animal) and 4-level (multi-animal) headers in the wild. [1](https://github.com/DeepLabCut/DeepLabCut/issues/3072)
-    Our writer must accept a 3-level header and must not lose semantic meaning.
-    The current implementation upgrades to 4-level with individuals="".
-    """
-    header3 = cols_3level(scorer="S", bodyparts=("bp1",), coords=("x", "y"))
-    ctx = make_points_ctx(
-        header_cols=header3,
-        points_data=np.array([[0.0, 44.0, 55.0]]),
-        labels=["bp1"],
-        ids=[""],  # single-animal sentinel
-        likelihood=None,
-        paths=["labeled-data/test/img000.png"],
-    )
-
-    df = form_df_from_validated(ctx)
-    assert isinstance(df.columns, pd.MultiIndex)
-
-    if df.columns.nlevels == 3:
-        assert df.columns.names == ["scorer", "bodyparts", "coords"]
-        assert df.loc[df.index[0], ("S", "bp1", "x")] == 55.0
-        assert df.loc[df.index[0], ("S", "bp1", "y")] == 44.0
-    else:
-        assert df.columns.nlevels == 4
-        assert df.columns.names == ["scorer", "individuals", "bodyparts", "coords"]
-        assert set(df.columns.get_level_values("individuals")) == {""}
-        assert df.loc[df.index[0], ("S", "", "bp1", "x")] == 55.0
-        assert df.loc[df.index[0], ("S", "", "bp1", "y")] == 44.0
-
-
-def test_form_df_from_validated_raises_when_header_reindex_drops_all_finite_points():
-    """
-    The function has an invariant: if layer has finite points, df must retain finite coords.
-    We trigger mismatch by giving a header that does NOT include the labeled bodypart.
-    """
-    header = cols_4level(scorer="S", individuals=("",), bodyparts=("DIFFERENT_BP",), coords=("x", "y"))
-    ctx = make_points_ctx(
-        header_cols=header,
-        points_data=np.array([[0.0, 44.0, 55.0]]),
-        labels=["bp1"],  # not present in header -> reindex wipes coords
-        ids=[""],
-        likelihood=None,
-        paths=["labeled-data/test/img000.png"],
-    )
-
-    with pytest.raises(RuntimeError, match="Writer produced no finite coordinates"):
-        _ = form_df_from_validated(ctx)
-
-
-# -----------------------------------------------------------------------------
-# 8) complete_df_for_save: expand sparse napari data to full editable save scope
-# -----------------------------------------------------------------------------
-
-
-def test_complete_df_for_save_expands_all_paths_and_bodyparts_with_nan_for_missing():
-    header = DLCHeaderModel(
-        columns=cols_4level(
-            scorer="S",
-            individuals=("animal1",),
-            bodyparts=("nose", "tail"),
-            coords=("x", "y"),
-        )
-    )
-    pts_meta = PointsMetadata(
-        header=header,
-        paths=[
-            "labeled-data/test/img000.png",
-            "labeled-data/test/img001.png",
-        ],
-    )
-
-    # Sparse df contains only img000 / nose.
-    sparse = pd.DataFrame(
-        [[10.0, 20.0]],
-        columns=cols_4level(
-            scorer="S",
-            individuals=("animal1",),
-            bodyparts=("nose",),
-            coords=("x", "y"),
-        ),
-        index=["labeled-data/test/img000.png"],
-    )
-
-    out = complete_df_for_save(
-        sparse,
-        pts_meta=pts_meta,
-        header=header,
-    )
-
-    assert isinstance(out.index, pd.MultiIndex)
-    assert out.index.to_list() == [
-        ("labeled-data", "test", "img000.png"),
-        ("labeled-data", "test", "img001.png"),
-    ]
-
-    assert out.columns.equals(
-        cols_4level(
-            scorer="S",
-            individuals=("animal1",),
-            bodyparts=("nose", "tail"),
-            coords=("x", "y"),
-        )
-    )
-
-    row0 = ("labeled-data", "test", "img000.png")
-    row1 = ("labeled-data", "test", "img001.png")
-
-    assert out.loc[row0, ("S", "animal1", "nose", "x")] == 10.0
-    assert out.loc[row0, ("S", "animal1", "nose", "y")] == 20.0
-
-    # Missing bodypart in loaded frame becomes explicit NaN.
-    assert pd.isna(out.loc[row0, ("S", "animal1", "tail", "x")])
-    assert pd.isna(out.loc[row0, ("S", "animal1", "tail", "y")])
-
-    # Entire second frame is in save scope but has no points.
-    assert pd.isna(out.loc[row1, ("S", "animal1", "nose", "x")])
-    assert pd.isna(out.loc[row1, ("S", "animal1", "tail", "y")])
-
-
-def test_complete_df_for_save_drops_likelihood_columns():
-    header = DLCHeaderModel(
-        columns=cols_4level(
-            scorer="S",
-            individuals=("animal1",),
-            bodyparts=("nose",),
-            coords=("x", "y", "likelihood"),
-        )
-    )
-    pts_meta = PointsMetadata(
-        header=header,
-        paths=["labeled-data/test/img000.png"],
-    )
-
-    sparse = pd.DataFrame(
-        [[10.0, 20.0, 0.7]],
-        columns=cols_4level(
-            scorer="S",
-            individuals=("animal1",),
-            bodyparts=("nose",),
-            coords=("x", "y", "likelihood"),
-        ),
-        index=["labeled-data/test/img000.png"],
-    )
-
-    out = complete_df_for_save(
-        sparse,
-        pts_meta=pts_meta,
-        header=header,
-    )
-
-    assert "likelihood" not in set(out.columns.get_level_values("coords").astype(str))
-    assert out.columns.to_list() == [
-        ("S", "animal1", "nose", "x"),
-        ("S", "animal1", "nose", "y"),
-    ]
-
-
-def test_complete_df_for_save_without_paths_preserves_existing_rows_and_completes_columns():
-    header = DLCHeaderModel(
-        columns=cols_4level(
-            scorer="S",
-            individuals=("",),
-            bodyparts=("nose", "tail"),
-            coords=("x", "y"),
-        )
-    )
-    pts_meta = PointsMetadata(header=header, paths=None)
-
-    sparse = pd.DataFrame(
-        [[10.0, 20.0]],
-        columns=cols_4level(
-            scorer="S",
-            individuals=("",),
-            bodyparts=("nose",),
-            coords=("x", "y"),
-        ),
-        index=["img000.png"],
-    )
-
-    out = complete_df_for_save(
-        sparse,
-        pts_meta=pts_meta,
-        header=header,
-    )
-
-    assert out.index.to_list() == [("img000.png",)]
-    assert ("S", "", "tail", "x") in out.columns
-    assert pd.isna(out.loc[("img000.png",), ("S", "", "tail", "x")])
 
 
 # -----------------------------------------------------------------------------
@@ -946,55 +644,36 @@ def test_build_overwrite_conflict_report_prefers_deleted_when_same_key_is_both_m
 # -----------------------------------------------------------------------------
 
 
-def test_deleted_keypoint_roundtrip_complete_then_merge_clears_old_value():
-    header_cols = cols_4level(
-        scorer="S",
-        individuals=("",),
-        bodyparts=("nose", "tail"),
-        coords=("x", "y"),
-    )
-    header = DLCHeaderModel(columns=header_cols)
-
+def test_deleted_keypoint_roundtrip_save_table_then_merge_clears_old_value():
     pts_meta = PointsMetadata(
-        header=header,
+        descriptor=make_descriptor(bodyparts=("nose", "tail")),
         paths=["labeled-data/test/img000.png"],
     )
 
-    idx = pd.MultiIndex.from_tuples([("labeled-data", "test", "img000.png")])
+    # Current layer contains only tail. Nose was deleted from napari Points.
+    df_new = layer_save_table(
+        np.array([[0.0, 41.0, 31.0]]),
+        pts_meta,
+        {"label": ["tail"], "id": [""]},
+        descriptor=save_descriptor(pts_meta, scorer=None),
+    )
 
+    idx = pd.MultiIndex.from_tuples([("labeled-data", "test", "img000.png")])
     df_old = pd.DataFrame(
         [[10.0, 20.0, 30.0, 40.0]],
         index=idx,
-        columns=header_cols,
-    )
-
-    # Current layer contains only tail. Nose was deleted from napari Points.
-    sparse_current = pd.DataFrame(
-        [[31.0, 41.0]],
-        index=idx,
-        columns=cols_4level(
-            scorer="S",
-            individuals=("",),
-            bodyparts=("tail",),
-            coords=("x", "y"),
-        ),
-    )
-
-    df_new = complete_df_for_save(
-        sparse_current,
-        pts_meta=pts_meta,
-        header=header,
+        columns=df_new.columns,
     )
 
     out = merge_save_df(df_old, df_new, nan_clears_existing=True)
 
     # Deleted nose should be cleared.
-    assert pd.isna(out.loc[idx[0], ("S", "", "nose", "x")])
-    assert pd.isna(out.loc[idx[0], ("S", "", "nose", "y")])
+    assert pd.isna(out.loc[idx[0], ("S", "nose", "x")])
+    assert pd.isna(out.loc[idx[0], ("S", "nose", "y")])
 
     # Existing/current tail should be saved.
-    assert out.loc[idx[0], ("S", "", "tail", "x")] == 31.0
-    assert out.loc[idx[0], ("S", "", "tail", "y")] == 41.0
+    assert out.loc[idx[0], ("S", "tail", "x")] == 31.0
+    assert out.loc[idx[0], ("S", "tail", "y")] == 41.0
 
 
 def test_remapped_machine_layer_does_not_clear_initial_gt_frames_outside_original_scope():
@@ -1009,7 +688,7 @@ def test_remapped_machine_layer_does_not_clear_initial_gt_frames_outside_origina
     3. Both layers are displayed in one 50-frame napari image stack.
     4. During layer remapping, the machine layer's metadata.paths is expanded
        from its original 20 source paths to all 50 viewer paths.
-    5. complete_df_for_save() interprets metadata.paths as the editable save
+    5. layer_save_table() interprets metadata.paths as the editable save
        scope and creates NaN rows for the 30 frames absent from the machine
        layer.
     6. merge_save_df() assigns those NaNs into the existing GT dataframe,
@@ -1035,7 +714,7 @@ def test_remapped_machine_layer_does_not_clear_initial_gt_frames_outside_origina
         bodyparts=bodyparts,
         coords=("x", "y"),
     )
-    header = DLCHeaderModel(columns=header_cols)
+    descriptor = make_descriptor(bodyparts=bodyparts, individuals=individuals, scorer=scorer)
 
     initial_paths = [f"labeled-data/test/img{i:03d}.png" for i in range(30)]
     outlier_paths = [f"labeled-data/test/img{i:03d}.png" for i in range(30, 50)]
@@ -1078,37 +757,27 @@ def test_remapped_machine_layer_does_not_clear_initial_gt_frames_outside_origina
     # The machine layer originally represented only outlier_paths, but its
     # metadata.paths now contains every path in the 50-frame viewer.
     remapped_machine_meta = PointsMetadata(
-        header=header,
+        descriptor=descriptor,
         paths=viewer_paths,
     )
 
-    machine_ctx = PointsWriteInputModel(
-        points={"data": np.asarray(points_data, dtype=float)},
-        meta=remapped_machine_meta,
-        props={
-            "label": labels,
-            "id": ids,
-            "likelihood": [1.0] * len(points_data),
-        },
+    # layer_save_table() treats all 50 remapped viewer paths as editable rows.
+    # This creates 30 all-NaN rows for the original frames.
+    df_new = layer_save_table(
+        np.asarray(points_data, dtype=float),
+        remapped_machine_meta,
+        {"label": labels, "id": ids, "likelihood": [1.0] * len(points_data)},
+        descriptor=save_descriptor(remapped_machine_meta, scorer=None),
     )
 
-    sparse_machine_df = form_df_from_validated(machine_ctx)
+    assert df_new.columns.equals(header_cols)
+    assert len(df_new.index) == 50
 
     # The finite machine annotations themselves cover only the 20 outliers.
-    assert len(sparse_machine_df.index) == 20
-    assert set(sparse_machine_df.index) == set(
+    finite_rows = df_new.index[df_new.notna().any(axis=1)]
+    assert set(finite_rows) == set(
         pd.MultiIndex.from_tuples([("labeled-data", "test", f"img{i:03d}.png") for i in range(30, 50)])
     )
-
-    # complete_df_for_save() currently treats all 50 remapped viewer paths as
-    # editable rows. This creates 30 all-NaN rows for the original frames.
-    df_new = complete_df_for_save(
-        sparse_machine_df,
-        pts_meta=remapped_machine_meta,
-        header=header,
-    )
-
-    assert len(df_new.index) == 50
 
     initial_rows_in_incoming_save = df_new.loc[initial_index]
     assert initial_rows_in_incoming_save.isna().all().all()
@@ -1300,39 +969,3 @@ def test_merge_save_df_non_deleting_patch_adds_completely_disjoint_rows():
         ]
         == 40.0
     )
-
-
-# -----------------------------------------------------------------------------
-# 13) drop_likelihood_columns
-# -----------------------------------------------------------------------------
-
-
-def test_drop_likelihood_columns_removes_multiindex_likelihood_coord():
-    cols = cols_4level(
-        scorer="S",
-        individuals=("",),
-        bodyparts=("nose",),
-        coords=("x", "y", "likelihood"),
-    )
-    df = pd.DataFrame([[1.0, 2.0, 0.9]], columns=cols)
-
-    out = drop_likelihood_columns(df)
-
-    assert out.columns.to_list() == [
-        ("S", "", "nose", "x"),
-        ("S", "", "nose", "y"),
-    ]
-
-
-def test_drop_likelihood_columns_removes_flat_likelihood_column():
-    df = pd.DataFrame(
-        {
-            "x": [1.0],
-            "y": [2.0],
-            "likelihood": [0.9],
-        }
-    )
-
-    out = drop_likelihood_columns(df)
-
-    assert list(out.columns) == ["x", "y"]

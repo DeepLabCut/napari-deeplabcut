@@ -936,21 +936,21 @@ class TrajectoryMatplotlibCanvas(QWidget, OwnedTimersMixin):
         - single-animal falls back to the bodypart cycle for both
         """
         md = getattr(layer, "metadata", None) or {}
-        header = LayerLifecycleManager.get_header_model_from_metadata(md)
-        if header is None:
+        descriptor = LayerLifecycleManager.get_descriptor_from_metadata(md)
+        if descriptor is None:
             return {}
 
         config_cmap = self._get_config_colormap(layer)
 
         try:
-            bodypart_cycles = build_color_cycles(header, config_cmap) or {}
+            bodypart_cycles = build_color_cycles(descriptor, config_cmap) or {}
         except Exception:
             logger.debug("Trajectory plot: failed to build bodypart color cycles", exc_info=True)
             bodypart_cycles = {}
 
         if LayerLifecycleManager.is_multianimal(layer):
             try:
-                individual_cycles = build_color_cycles(header, DEFAULT_MULTI_ANIMAL_INDIVIDUAL_CMAP) or {}
+                individual_cycles = build_color_cycles(descriptor, DEFAULT_MULTI_ANIMAL_INDIVIDUAL_CMAP) or {}
             except Exception:
                 logger.debug("Trajectory plot: failed to build individual color cycles", exc_info=True)
                 individual_cycles = {}

@@ -5,7 +5,6 @@ import logging
 from collections.abc import Sequence
 from enum import Enum, EnumMeta
 from itertools import cycle
-from typing import Protocol
 
 import numpy as np
 from natsort import natsorted
@@ -16,13 +15,6 @@ from napari_deeplabcut.utils.deprecations import DeprecationMode, deprecated
 logger = logging.getLogger(__name__)
 # DEPRECATED: If another refactor occurs, please consider finalizing the deprecation of this file
 # and moving any remaining functions to more specific locations.
-
-
-class HeaderLike(Protocol):
-    @property
-    def bodyparts(self) -> list[str]: ...
-    @property
-    def individuals(self) -> list[str]: ...
 
 
 @deprecated(

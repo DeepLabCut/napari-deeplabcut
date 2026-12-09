@@ -6,10 +6,13 @@ import pandas as pd
 import pytest
 
 from napari_deeplabcut import misc
-from napari_deeplabcut.config.models import DLCHeaderModel
-from napari_deeplabcut.core.dataframes import guarantee_multiindex_rows, merge_multiple_scorers
+from napari_deeplabcut.core.dataframes import guarantee_multiindex_rows
 from napari_deeplabcut.core.io import load_config
 from napari_deeplabcut.core.keypoints import build_color_cycle
+from napari_deeplabcut.core.layer_keypoints import descriptor_from_config
+from napari_deeplabcut.core.layer_labels import human_labels_descriptor
+
+from .conftest import make_descriptor
 
 
 # ----------------------------
@@ -249,34 +252,6 @@ def test_encode_categories_parametric_explicit(categories, is_path, do_sort, exp
 
 
 # ----------------------------
-# merge_multiple_scorers tests
-# ----------------------------
-def test_merge_multiple_scorers_no_likelihood(fake_keypoints):
-    temp = fake_keypoints.copy(deep=True)
-    temp.columns = temp.columns.set_levels(["you"], level="scorer")
-    df = fake_keypoints.merge(temp, left_index=True, right_index=True)
-    df = merge_multiple_scorers(df)
-    pd.testing.assert_frame_equal(df, fake_keypoints)
-
-
-def test_merge_multiple_scorers(fake_keypoints):
-    new_columns = pd.MultiIndex.from_product(
-        fake_keypoints.columns.levels[:-1] + [["x", "y", "likelihood"]],
-        names=fake_keypoints.columns.names,
-    )
-    fake_keypoints = fake_keypoints.reindex(new_columns, axis=1)
-    fake_keypoints.loc(axis=1)[:, :, :, "likelihood"] = 1
-    temp = fake_keypoints.copy(deep=True)
-    temp.columns = temp.columns.set_levels(["you"], level="scorer")
-    fake_keypoints.iloc[:5] = np.nan
-    temp.iloc[5:] = np.nan
-    df = fake_keypoints.merge(temp, left_index=True, right_index=True)
-    df = merge_multiple_scorers(df)
-    pd.testing.assert_index_equal(df.columns, fake_keypoints.columns)
-    assert not df.isna().any(axis=None)
-
-
-# ----------------------------
 # guarantee_multiindex_rows tests
 # ----------------------------
 def test_guarantee_multiindex_rows():
@@ -304,40 +279,36 @@ def test_build_color_cycle(n_colors):
 
 
 # ----------------------------
-# DLCHeaderModel tests
+# Layer descriptor tests
 # ----------------------------
-def test_dlc_header():
+def test_human_labels_descriptor_replaces_scorer():
     n_animals = 2
     n_keypoints = 3
     scorer = "me"
-    animals = [f"animal_{n}" for n in range(n_animals)]
-    keypoints = [f"kpt_{n}" for n in range(n_keypoints)]
-    fake_columns = pd.MultiIndex.from_product(
-        [
-            [scorer],
-            animals,
-            keypoints,
-            ["x", "y", "likelihood"],
-        ],
-        names=["scorer", "individuals", "bodyparts", "coords"],
-    )
-    header = DLCHeaderModel(columns=fake_columns)
-    assert header.scorer == scorer
+    animals = tuple(f"animal_{n}" for n in range(n_animals))
+    keypoints = tuple(f"kpt_{n}" for n in range(n_keypoints))
+    descriptor = make_descriptor(bodyparts=keypoints, individuals=animals, scorer=scorer, with_likelihood=True)
+    assert descriptor.scorer == scorer
 
-    header2 = header.with_scorer("you")
-    assert header2.scorer == "you"
-    # original header unchanged (functional)
-    assert header.scorer == scorer
+    descriptor2 = human_labels_descriptor(descriptor, scorer="you")
+    assert descriptor2.scorer == "you"
+    assert not descriptor2.data_fields.has_likelihood
+    # original descriptor unchanged (functional)
+    assert descriptor.scorer == scorer
+    assert descriptor.data_fields.has_likelihood
 
 
-def test_dlc_header_from_config_multi(config_path):
+def test_descriptor_from_config_multi(config_path):
     config = load_config(config_path)
     config["multianimalproject"] = True
+    config["bodyparts"] = "MULTI!"
     config["individuals"] = ["animal"]
     config["multianimalbodyparts"] = list("abc")
     config["uniquebodyparts"] = list("de")
-    header = DLCHeaderModel.from_config(config)
-    assert header.individuals != [""]
+    descriptor = descriptor_from_config(config)
+    assert descriptor.multi_animal
+    assert descriptor.individuals == ("animal",)
+    assert descriptor.unique_bodyparts == ("d", "e")
 
 
 # ----------------------------

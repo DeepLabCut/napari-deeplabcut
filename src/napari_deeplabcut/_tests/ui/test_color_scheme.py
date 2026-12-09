@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from dlccore.io.labeled_data import LabeledDataDescriptor
 
-from napari_deeplabcut.config.models import DLCHeaderModel
 from napari_deeplabcut.config.settings import (
     DEFAULT_MULTI_ANIMAL_INDIVIDUAL_CMAP,
     DEFAULT_SINGLE_ANIMAL_CMAP,
 )
 from napari_deeplabcut.core import keypoints
+from napari_deeplabcut.core.layer_keypoints import descriptor_from_metadata
 from napari_deeplabcut.ui.color_scheme_display import (
     ColorSchemeDisplay,
     ColorSchemePanel,
@@ -20,15 +21,11 @@ from napari_deeplabcut.ui.color_scheme_display import (
 from ..conftest import force_show
 
 
-def _header_model_from_layer(layer) -> DLCHeaderModel:
-    hdr = layer.metadata.get("header")
-    assert hdr is not None, "Expected header in layer metadata"
-    return hdr if isinstance(hdr, DLCHeaderModel) else DLCHeaderModel.model_validate(hdr)
-
-
-def _is_multianimal_header(header: DLCHeaderModel) -> bool:
-    inds = list(getattr(header, "individuals", []) or [])
-    return bool(inds and str(inds[0]) != "")
+def _descriptor_from_layer(layer) -> LabeledDataDescriptor:
+    descriptor = descriptor_from_metadata(layer.metadata)
+    if descriptor is None:
+        raise AssertionError("Expected a descriptor in layer metadata")
+    return descriptor
 
 
 def _config_colormap_from_layer(layer) -> str:
@@ -44,17 +41,17 @@ def _expected_cycles_for_policy(layer) -> dict[str, dict[str, np.ndarray]]:
     Compute expected cycles from the new centralized policy.
 
     Source of truth:
-    - layer header
+    - layer descriptor
     - metadata['config_colormap']
     - multi-animal policy for individual coloring
     """
-    header = _header_model_from_layer(layer)
+    descriptor = _descriptor_from_layer(layer)
     config_cmap = _config_colormap_from_layer(layer)
 
-    config_cycles = keypoints.build_color_cycles(header, config_cmap) or {}
+    config_cycles = keypoints.build_color_cycles(descriptor, config_cmap) or {}
 
-    if _is_multianimal_header(header):
-        individual_cycles = keypoints.build_color_cycles(header, DEFAULT_MULTI_ANIMAL_INDIVIDUAL_CMAP) or {}
+    if descriptor.multi_animal:
+        individual_cycles = keypoints.build_color_cycles(descriptor, DEFAULT_MULTI_ANIMAL_INDIVIDUAL_CMAP) or {}
     else:
         individual_cycles = config_cycles
 
@@ -117,7 +114,7 @@ def test_color_scheme_display_update_reuse_and_reset(qtbot):
     assert all(w.isHidden() for w in widget.labels)
 
 
-def test_resolver_get_target_layer_prefers_active_visible(fake_viewer, make_points_layer, get_header_model):
+def test_resolver_get_target_layer_prefers_active_visible(fake_viewer, make_points_layer, get_descriptor):
     layer1 = make_points_layer(labels=["nose"], bodyparts=["nose"], visible=True)
     layer2 = make_points_layer(labels=["tail"], bodyparts=["tail"], visible=True)
 
@@ -128,7 +125,7 @@ def test_resolver_get_target_layer_prefers_active_visible(fake_viewer, make_poin
     resolver = ColorSchemeResolver(
         viewer=fake_viewer,
         get_color_mode=lambda: str(keypoints.ColorMode.BODYPART),
-        get_header_model=get_header_model,
+        get_descriptor=get_descriptor,
     )
 
     assert resolver.get_target_layer() is layer1
@@ -137,7 +134,7 @@ def test_resolver_get_target_layer_prefers_active_visible(fake_viewer, make_poin
 def test_resolver_get_target_layer_falls_back_to_topmost_visible_when_active_hidden(
     fake_viewer,
     make_points_layer,
-    get_header_model,
+    get_descriptor,
 ):
     layer1 = make_points_layer(labels=["nose"], bodyparts=["nose"], visible=True)
     layer2 = make_points_layer(labels=["tail"], bodyparts=["tail"], visible=True)
@@ -152,7 +149,7 @@ def test_resolver_get_target_layer_falls_back_to_topmost_visible_when_active_hid
     resolver = ColorSchemeResolver(
         viewer=fake_viewer,
         get_color_mode=lambda: str(keypoints.ColorMode.BODYPART),
-        get_header_model=get_header_model,
+        get_descriptor=get_descriptor,
     )
 
     assert resolver.get_target_layer() is layer2
@@ -161,7 +158,7 @@ def test_resolver_get_target_layer_falls_back_to_topmost_visible_when_active_hid
 def test_resolver_get_color_property_prefers_id_in_multianimal_individual_mode(
     fake_viewer,
     make_points_layer,
-    get_header_model,
+    get_descriptor,
 ):
     layer = make_points_layer(
         labels=["bodypart1", "bodypart2"],
@@ -175,7 +172,7 @@ def test_resolver_get_color_property_prefers_id_in_multianimal_individual_mode(
     resolver = ColorSchemeResolver(
         viewer=fake_viewer,
         get_color_mode=lambda: str(keypoints.ColorMode.INDIVIDUAL),
-        get_header_model=get_header_model,
+        get_descriptor=get_descriptor,
     )
 
     assert resolver.get_color_property(layer) == "id"
@@ -184,7 +181,7 @@ def test_resolver_get_color_property_prefers_id_in_multianimal_individual_mode(
 def test_resolver_get_visible_categories_filters_frame_shown_and_deduplicates(
     fake_viewer,
     make_points_layer,
-    get_header_model,
+    get_descriptor,
 ):
     data = np.array(
         [
@@ -210,7 +207,7 @@ def test_resolver_get_visible_categories_filters_frame_shown_and_deduplicates(
     resolver = ColorSchemeResolver(
         viewer=fake_viewer,
         get_color_mode=lambda: str(keypoints.ColorMode.BODYPART),
-        get_header_model=get_header_model,
+        get_descriptor=get_descriptor,
     )
 
     visible = resolver.get_visible_categories(layer, "label")
@@ -220,14 +217,14 @@ def test_resolver_get_visible_categories_filters_frame_shown_and_deduplicates(
 def test_resolver_get_config_categories_prefers_config_yaml_bodyparts(
     fake_viewer,
     make_points_layer,
-    get_header_model,
+    get_descriptor,
     single_animal_project,
 ):
     project, _config_path = single_animal_project
     layer = make_points_layer(
         labels=["nose"],
         bodyparts=["nose", "tail"],
-        individuals=[""],
+        individuals=(),
         project=str(project),
     )
     fake_viewer.layers.append(layer)
@@ -236,7 +233,7 @@ def test_resolver_get_config_categories_prefers_config_yaml_bodyparts(
     resolver = ColorSchemeResolver(
         viewer=fake_viewer,
         get_color_mode=lambda: str(keypoints.ColorMode.BODYPART),
-        get_header_model=get_header_model,
+        get_descriptor=get_descriptor,
     )
 
     assert resolver.get_config_categories(layer, "label") == ["cfg1", "cfg2"]
@@ -245,14 +242,14 @@ def test_resolver_get_config_categories_prefers_config_yaml_bodyparts(
 def test_resolver_get_config_categories_id_falls_back_to_bodyparts_for_single_animal_config(
     fake_viewer,
     make_points_layer,
-    get_header_model,
+    get_descriptor,
     single_animal_project,
 ):
     project, _config_path = single_animal_project
     layer = make_points_layer(
         labels=["nose"],
         bodyparts=["nose", "tail"],
-        individuals=[""],
+        individuals=(),
         project=str(project),
     )
     fake_viewer.layers.append(layer)
@@ -261,7 +258,7 @@ def test_resolver_get_config_categories_id_falls_back_to_bodyparts_for_single_an
     resolver = ColorSchemeResolver(
         viewer=fake_viewer,
         get_color_mode=lambda: str(keypoints.ColorMode.INDIVIDUAL),
-        get_header_model=get_header_model,
+        get_descriptor=get_descriptor,
     )
 
     assert resolver.get_config_categories(layer, "id") == ["cfg1", "cfg2"]
@@ -272,7 +269,7 @@ def test_panel_initial_active_mode_updates_display_from_current_frame(
     qtbot,
     fake_viewer,
     make_points_layer,
-    get_header_model,
+    get_descriptor,
 ):
     data = np.array(
         [
@@ -293,7 +290,7 @@ def test_panel_initial_active_mode_updates_display_from_current_frame(
     panel = ColorSchemePanel(
         viewer=fake_viewer,
         get_color_mode=lambda: str(keypoints.ColorMode.BODYPART),
-        get_header_model=get_header_model,
+        get_descriptor=get_descriptor,
     )
     qtbot.addWidget(panel)
     force_show(panel, qtbot)
@@ -307,7 +304,7 @@ def test_panel_reacts_to_frame_change_event(
     qtbot,
     fake_viewer,
     make_points_layer,
-    get_header_model,
+    get_descriptor,
 ):
     data = np.array(
         [
@@ -328,7 +325,7 @@ def test_panel_reacts_to_frame_change_event(
     panel = ColorSchemePanel(
         viewer=fake_viewer,
         get_color_mode=lambda: str(keypoints.ColorMode.BODYPART),
-        get_header_model=get_header_model,
+        get_descriptor=get_descriptor,
     )
     qtbot.addWidget(panel)
     force_show(panel, qtbot)
@@ -346,7 +343,7 @@ def test_panel_toggle_switches_from_active_to_config_preview(
     qtbot,
     fake_viewer,
     make_points_layer,
-    get_header_model,
+    get_descriptor,
     single_animal_project,
 ):
     project, _config_path = single_animal_project
@@ -366,7 +363,7 @@ def test_panel_toggle_switches_from_active_to_config_preview(
     panel = ColorSchemePanel(
         viewer=fake_viewer,
         get_color_mode=lambda: str(keypoints.ColorMode.BODYPART),
-        get_header_model=get_header_model,
+        get_descriptor=get_descriptor,
     )
     qtbot.addWidget(panel)
     force_show(panel, qtbot)
@@ -382,11 +379,11 @@ def test_panel_toggle_switches_from_active_to_config_preview(
 
 
 @pytest.mark.usefixtures("qtbot")
-def test_color_scheme_panel_delete_later_does_not_crash_on_pending_update(qtbot, fake_viewer, get_header_model):
+def test_color_scheme_panel_delete_later_does_not_crash_on_pending_update(qtbot, fake_viewer, get_descriptor):
     panel = ColorSchemePanel(
         viewer=fake_viewer,
         get_color_mode=lambda: str(keypoints.ColorMode.BODYPART),
-        get_header_model=get_header_model,
+        get_descriptor=get_descriptor,
     )
     qtbot.addWidget(panel)
     panel.schedule_update()

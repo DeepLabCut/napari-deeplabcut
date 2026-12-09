@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 from weakref import WeakKeyDictionary, WeakSet
 
 import numpy as np
+from dlccore.io.labeled_data import LabeledDataDescriptor
 from napari.layers import Image, Layer, Points, Tracks
 from napari.utils.events import Event
 from napari.utils.history import update_save_history
@@ -16,9 +17,10 @@ from napari.utils.notifications import show_warning
 from qtpy.QtCore import QObject, Signal
 
 from ...config.keybinds import install_points_layer_keybindings, install_viewer_keybindings
-from ...config.models import AnnotationKind, DLCHeaderModel, ImageMetadata, PointsMetadata
+from ...config.models import AnnotationKind, ImageMetadata, PointsMetadata
 from ...core import keypoints
 from ...core.io import is_video
+from ...core.layer_keypoints import descriptor_from_metadata, label_names
 from ...core.layer_versioning import mark_layer_presentation_changed
 from ...core.metadata import (
     MergePolicy,
@@ -285,7 +287,7 @@ class LayerLifecycleManager(QObject, OwnedTimersMixin):
         if LayerLifecycleManager.is_tracking_result_layer(layer):
             return True
 
-        return self.is_managed(layer) and self.validate_header(layer)
+        return self.is_managed(layer) and self.validate_descriptor(layer)
 
     def iter_plottable_traj_layers(self) -> Iterator[Points]:
         """
@@ -601,28 +603,9 @@ class LayerLifecycleManager(QObject, OwnedTimersMixin):
             return None
 
     @staticmethod
-    def get_header_model_from_metadata(md: dict) -> DLCHeaderModel | None:
-        """Return DLCHeaderModel from metadata payload, if possible."""
-        if not isinstance(md, dict):
-            return None
-
-        hdr = md.get("header", None)
-        if hdr is None:
-            return None
-
-        if isinstance(hdr, DLCHeaderModel):
-            return hdr
-
-        if isinstance(hdr, dict):
-            try:
-                return DLCHeaderModel.model_validate(hdr)
-            except Exception:
-                return None
-
-        try:
-            return DLCHeaderModel(columns=hdr)
-        except Exception:
-            return None
+    def get_descriptor_from_metadata(md: dict) -> LabeledDataDescriptor | None:
+        """Return the layer's dlccore descriptor from its metadata, if it holds one."""
+        return descriptor_from_metadata(md)
 
     @staticmethod
     def is_multianimal(layer) -> bool:
@@ -630,17 +613,8 @@ class LayerLifecycleManager(QObject, OwnedTimersMixin):
         if layer is None or not isinstance(layer, Points):
             return False
 
-        md = layer.metadata or {}
-        hdr = LayerLifecycleManager.get_header_model_from_metadata(md)
-        if hdr is None:
-            return False
-
-        try:
-            inds = hdr.individuals
-            # return bool(inds and len(inds) > 0 and str(inds[0]) != "")
-            return any(str(ind) != "" for ind in inds)
-        except Exception:
-            return False
+        descriptor = descriptor_from_metadata(layer.metadata)
+        return descriptor is not None and descriptor.multi_animal
 
     @staticmethod
     def is_config_placeholder_points_layer(layer: Points) -> bool:
@@ -732,13 +706,10 @@ class LayerLifecycleManager(QObject, OwnedTimersMixin):
 
         return apply_points_display_role(layer, role, source=source)
 
-    def validate_header(self, layer: Points) -> bool:
-        res = read_points_meta(layer, migrate_legacy=True, drop_controls=True, drop_header=False)
-        if hasattr(res, "errors") or getattr(res, "header", None) is None:
-            # self.viewer.status = (
-            #     "This Points layer does not look like a DLC keypoints layer. Missing a valid DLC header."
-            # )
-            logger.debug("Points layer %r failed DLC header validation: %s", getattr(layer, "name", layer), res)
+    def validate_descriptor(self, layer: Points) -> bool:
+        res = read_points_meta(layer, migrate_legacy=True, drop_controls=True, drop_descriptor=False)
+        if hasattr(res, "errors") or getattr(res, "descriptor", None) is None:
+            logger.debug("Points layer %r has no valid DLC descriptor: %s", getattr(layer, "name", layer), res)
             return False
         return True
 
@@ -800,7 +771,7 @@ class LayerLifecycleManager(QObject, OwnedTimersMixin):
 
             inherits_context = not ly.metadata.get("paths") and bool(self._image_meta.paths or self._image_meta.root)
 
-            res = read_points_meta(ly, migrate_legacy=True, drop_controls=False, drop_header=False)
+            res = read_points_meta(ly, migrate_legacy=True, drop_controls=False, drop_descriptor=False)
             if hasattr(res, "errors"):
                 logger.warning(
                     "Points metadata validation failed during sync for layer=%r: %s",
@@ -901,7 +872,7 @@ class LayerLifecycleManager(QObject, OwnedTimersMixin):
         The manager owns registration and lifecycle sequencing.
         Runtime/UI completion is delegated via points_layer_setup_requested.
         """
-        if not self.validate_header(layer):
+        if not self.validate_descriptor(layer):
             return None
 
         existing = self.get_store(layer)
@@ -994,7 +965,7 @@ class LayerLifecycleManager(QObject, OwnedTimersMixin):
         allow_merge: bool = True,
     ) -> PointsInsertResult:
         """Lifecycle-owned setup for an inserted/adopted Points layer."""
-        if not self.validate_header(layer):
+        if not self.validate_descriptor(layer):
             return PointsInsertResult.SKIPPED
 
         if allow_merge:
@@ -1256,36 +1227,33 @@ class LayerLifecycleManager(QObject, OwnedTimersMixin):
         )
 
         new_metadata = md.copy()
-        new_header = self.get_header_model_from_metadata(new_metadata)
-        if new_header is None:
+        new_descriptor = descriptor_from_metadata(new_metadata)
+        if new_descriptor is None:
             logger.debug(
-                "Skipping config placeholder handling for layer=%r: missing/invalid header",
+                "Skipping config placeholder handling for layer=%r: missing/invalid descriptor",
                 getattr(layer, "name", layer),
             )
             return None
 
         reference_layer, _reference_store = managed[0]
-        reference_header = self.get_header_model_from_metadata(reference_layer.metadata or {})
-        if reference_header is None:
+        reference_descriptor = descriptor_from_metadata(reference_layer.metadata)
+        if reference_descriptor is None:
             logger.debug(
-                "Skipping config placeholder handling for layer=%r: reference managed layer has no valid header",
+                "Skipping config placeholder handling for layer=%r: reference managed layer has no valid descriptor",
                 getattr(layer, "name", layer),
             )
             return None
 
-        # current_keypoint_set = set(reference_header.bodyparts)
-        # new_keypoint_set = set(new_header.bodyparts)
-        # diff = tuple(sorted(new_keypoint_set.difference(current_keypoint_set)))
-        headers_equal = reference_header.model_dump() == new_header.model_dump()
-        current_kpt_set = set(reference_header.bodyparts)
-        new_kpt_set = set(new_header.bodyparts)
+        descriptors_equal = reference_descriptor == new_descriptor
+        current_kpt_set = set(label_names(reference_descriptor))
+        new_kpt_set = set(label_names(new_descriptor))
         diff = tuple(sorted(new_kpt_set.difference(current_kpt_set)))
 
         # message = f"New keypoint{'s' if len(diff) > 1 else ''} {', '.join(diff)} found from config." if diff else ""
 
         if diff:
             message = f"New keypoint{'s' if len(diff) > 1 else ''} {', '.join(diff)} found from config."
-        elif not headers_equal:
+        elif not descriptors_equal:
             message = "Config keypoints differ from the current layer layout."
         else:
             message = ""
@@ -1294,7 +1262,7 @@ class LayerLifecycleManager(QObject, OwnedTimersMixin):
             placeholder_layer=layer,
             managed_layers=tuple(ly for ly, _ in managed if ly is not unwrap(layer)),
             added_keypoints=diff,
-            headers_match=headers_equal,
+            descriptors_match=descriptors_equal,
             message=message,
         )
 
@@ -1322,21 +1290,21 @@ class LayerLifecycleManager(QObject, OwnedTimersMixin):
 
         affected_layers: list[Points] = []
 
-        # Merge header into all managed layers.
+        # Give all managed layers the config's descriptor.
         for managed_layer, store in managed:
             pts = read_points_meta(
                 managed_layer,
                 migrate_legacy=True,
                 drop_controls=True,
-                drop_header=False,
+                drop_descriptor=False,
             )
             if not hasattr(pts, "errors"):
-                updated = pts.model_copy(update={"header": new_header})
+                updated = pts.model_copy(update={"descriptor": new_descriptor})
                 write_points_meta(
                     managed_layer,
                     updated,
                     merge_policy=MergePolicy.MERGE,
-                    fields={"header"},
+                    fields={"descriptor"},
                 )
             store.layer = managed_layer
             affected_layers.append(managed_layer)
@@ -1371,12 +1339,12 @@ class LayerLifecycleManager(QObject, OwnedTimersMixin):
         placeholder_layer: Any,
         managed_layers: tuple[Any, ...],
         added_keypoints: tuple[str, ...],
-        headers_match: bool,
+        descriptors_match: bool,
         message: str,
     ) -> PlaceholderConfigAction:
 
         def _default_action() -> PlaceholderConfigAction:
-            if headers_match:
+            if descriptors_match:
                 return PlaceholderConfigAction.APPLY_TO_CURRENT
             return PlaceholderConfigAction.KEEP_AS_SEPARATE_LAYER
 
@@ -1522,7 +1490,7 @@ class LayerLifecycleManager(QObject, OwnedTimersMixin):
         -----
         - must be a Points layer
         - must not be a temporary config placeholder
-        - regular DLC points layers must have a valid DLC header
+        - regular DLC points layers must have a valid DLC descriptor
         - tracking-result layers are allowed as non-managed targets
         - if require_managed=True, only managed regular DLC points layers qualify
         """
@@ -1545,7 +1513,7 @@ class LayerLifecycleManager(QObject, OwnedTimersMixin):
         if LayerLifecycleManager.is_tracking_result_layer(layer):
             return not require_managed
 
-        if not self.validate_header(layer):
+        if not self.validate_descriptor(layer):
             return False
 
         if require_managed and not self.is_managed(layer):

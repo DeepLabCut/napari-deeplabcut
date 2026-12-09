@@ -202,7 +202,7 @@ class PointsLayerSaveWorkflow:
         if self.layer_manager.is_config_placeholder_points_layer(layer):
             return False
 
-        if not self.layer_manager.validate_header(layer):
+        if not self.layer_manager.validate_descriptor(layer):
             return False
 
         return True
@@ -547,7 +547,7 @@ class PointsLayerSaveWorkflow:
                 mig,
             )
 
-        res = read_points_meta(layer, migrate_legacy=True, drop_controls=True, drop_header=False)
+        res = read_points_meta(layer, migrate_legacy=True, drop_controls=True, drop_descriptor=False)
         if hasattr(res, "errors"):
             self.logger.warning(
                 "Points metadata validation failed for layer=%r during save target check: %s",
@@ -680,7 +680,7 @@ class PointsLayerSaveWorkflow:
         """
         from ...config.models import PointsMetadata  # local import to avoid unnecessary module load in import path
 
-        res = read_points_meta(layer, migrate_legacy=True, drop_controls=True, drop_header=False)
+        res = read_points_meta(layer, migrate_legacy=True, drop_controls=True, drop_descriptor=False)
         if hasattr(res, "errors"):
             return None, False
 

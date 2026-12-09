@@ -66,7 +66,7 @@ def resolve_config_path_from_layer(
             layer,
             migrate_legacy=True,
             drop_controls=True,
-            drop_header=False,
+            drop_descriptor=False,
         )
     except Exception:
         pts_meta = None

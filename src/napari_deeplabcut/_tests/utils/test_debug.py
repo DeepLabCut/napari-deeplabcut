@@ -249,7 +249,7 @@ def test_summarize_layer_basic_fields():
             "project": "/tmp/myproj",
             "root": "/tmp/data/images",
             "paths": ["a.png", "b.png"],
-            "header": {"dummy": True},
+            "descriptor": {"dummy": True},
             "tables": {"x": "y"},
             "save_target": {"kind": "gt"},
         },
@@ -264,7 +264,7 @@ def test_summarize_layer_basic_fields():
     assert summary["type"] == "FakeLayer"
     assert summary["visible"] is False
     assert summary["paths_count"] == 2
-    assert summary["has_header"] is True
+    assert summary["has_descriptor"] is True
     assert summary["has_tables"] is True
     assert summary["has_save_target"] is True
     assert "project" in summary
@@ -288,7 +288,7 @@ def test_summarize_layer_handles_missing_or_weird_values():
     assert summary["metadata_keys"] == []
     assert summary["property_keys"] == []
     assert summary["data_shape"] is None
-    assert summary["has_header"] is False
+    assert summary["has_descriptor"] is False
     assert summary["has_tables"] is False
     assert summary["has_save_target"] is False
 
@@ -319,12 +319,12 @@ def test_format_debug_report_contains_sections():
                     "type": "Points",
                     "visible": True,
                     "data_shape": (10, 3),
-                    "metadata_keys": ["header", "paths"],
+                    "metadata_keys": ["descriptor", "paths"],
                     "property_keys": ["label"],
                     "project": "proj/config",
                     "root": "data/images",
                     "paths_count": 2,
-                    "has_header": True,
+                    "has_descriptor": True,
                     "has_tables": False,
                     "has_save_target": False,
                 }

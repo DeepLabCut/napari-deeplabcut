@@ -65,36 +65,36 @@ def fake_viewer():
 
 
 @pytest.fixture
-def make_header(make_real_header_factory):
+def make_descriptor(make_descriptor_factory):
     """
-    Return a callable header factory, not a single pre-built header.
+    Return a callable descriptor factory, not a single pre-built descriptor.
     """
 
-    def _make_header(
+    def _make_descriptor(
         *,
         bodyparts=("nose", "tail"),
-        individuals=("",),
+        individuals=(),
         scorer="tester",
     ):
-        return make_real_header_factory(
+        return make_descriptor_factory(
             bodyparts=bodyparts,
             individuals=individuals,
             scorer=scorer,
         )
 
-    return _make_header
+    return _make_descriptor
 
 
 @pytest.fixture
-def get_header_model():
+def get_descriptor():
     """
     Match the production callback signature used by ColorSchemeResolver/Panel.
     """
 
-    def _get_header_model(md: dict):
-        return md.get("header", None)
+    def _get_descriptor(md: dict):
+        return md.get("descriptor", None)
 
-    return _get_header_model
+    return _get_descriptor
 
 
 def _make_cycles_for_bodyparts(bodyparts: list[str] | tuple[str, ...]):
@@ -122,14 +122,14 @@ def _make_cycles_for_ids(ids: list[str] | tuple[str, ...]):
 
 
 @pytest.fixture
-def make_points_layer(make_header):
+def make_points_layer(make_descriptor):
     def _make_points_layer(
         *,
         data: np.ndarray | None = None,
         labels: list[str] | tuple[str, ...] = ("nose", "tail"),
         ids: list[str] | tuple[str, ...] | None = None,
         bodyparts: list[str] | tuple[str, ...] | None = None,
-        individuals: list[str] | tuple[str, ...] = ("",),
+        individuals: list[str] | tuple[str, ...] = (),
         project: str | None = None,
         shown: list[bool] | np.ndarray | None = None,
         visible: bool = True,
@@ -144,23 +144,22 @@ def make_points_layer(make_header):
         if bodyparts is None:
             bodyparts = tuple(dict.fromkeys(labels))
 
-        header = make_header(bodyparts=bodyparts, individuals=individuals)
+        descriptor = make_descriptor(bodyparts=bodyparts, individuals=individuals)
 
         if data is None:
             # default: frame, y, x
             data = np.array([[0, float(i), float(i)] for i in range(len(labels))], dtype=float)
 
         metadata = {
-            "header": header,
+            "descriptor": descriptor,
             "face_color_cycles": {
                 "label": _make_cycles_for_bodyparts(bodyparts),
             },
         }
 
         if include_id_cycle:
-            non_empty_ids = [x for x in individuals if x != ""]
-            if non_empty_ids:
-                metadata["face_color_cycles"]["id"] = _make_cycles_for_ids(non_empty_ids)
+            if individuals:
+                metadata["face_color_cycles"]["id"] = _make_cycles_for_ids(individuals)
 
         if project is not None:
             metadata["project"] = str(project)

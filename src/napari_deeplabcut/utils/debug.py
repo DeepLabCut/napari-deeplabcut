@@ -284,7 +284,7 @@ def summarize_layer(layer) -> dict[str, object]:
         "project": _safe_tail(md.get("project")) if md.get("project") else None,
         "root": _safe_tail(md.get("root")) if md.get("root") else None,
         "paths_count": _len_or_none(md.get("paths")),
-        "has_header": md.get("header") is not None,
+        "has_descriptor": md.get("descriptor") is not None,
         "has_tables": bool(md.get("tables")),
         "has_save_target": md.get("save_target") is not None,
     }
@@ -352,7 +352,7 @@ def format_debug_report(
         lines.append(f"  - project: {layer.get('project')}")
         lines.append(f"  - root: {layer.get('root')}")
         lines.append(f"  - paths_count: {layer.get('paths_count')}")
-        lines.append(f"  - has_header: {layer.get('has_header')}")
+        lines.append(f"  - has_descriptor: {layer.get('has_descriptor')}")
         lines.append(f"  - has_tables: {layer.get('has_tables')}")
         lines.append(f"  - has_save_target: {layer.get('has_save_target')}")
 

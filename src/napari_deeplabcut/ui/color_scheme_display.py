@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from dlccore.io.labeled_data import LabeledDataDescriptor
 from napari.layers import Points
 from qtpy.QtCore import Qt, QTimer, Signal
 from qtpy.QtGui import QShowEvent
@@ -20,10 +21,10 @@ from qtpy.QtWidgets import (
 
 import napari_deeplabcut.core.io as io
 from napari_deeplabcut import misc
-from napari_deeplabcut.config.models import DLCHeaderModel
 from napari_deeplabcut.config.settings import DEFAULT_MULTI_ANIMAL_INDIVIDUAL_CMAP, DEFAULT_SINGLE_ANIMAL_CMAP
 from napari_deeplabcut.core import keypoints
 from napari_deeplabcut.core.keypoints import build_color_cycles
+from napari_deeplabcut.core.layer_keypoints import descriptor_from_config, label_names
 from napari_deeplabcut.core.project_paths import infer_dlc_project
 from napari_deeplabcut.ui.labels_and_dropdown import LabelPair
 
@@ -148,30 +149,24 @@ class ColorSchemeResolver:
         show only categories currently visible in the current frame/slice
     - CONFIG mode:
         show all configured categories from config.yaml when available;
-        otherwise fall back to embedded header, then cycle keys
+        otherwise fall back to the layer's descriptor, then cycle keys
     """
 
     def __init__(
         self,
         viewer,
         get_color_mode: Callable[[], str],
-        get_header_model: Callable[[dict], object | None],
+        get_descriptor: Callable[[dict], LabeledDataDescriptor | None],
     ):
         self.viewer = viewer
         self._get_color_mode = get_color_mode
-        self._get_header_model = get_header_model
-        self._config_header_cache: dict[str, DLCHeaderModel | None] = {}
+        self._get_descriptor = get_descriptor
+        self._config_descriptor_cache: dict[str, LabeledDataDescriptor | None] = {}
 
     def is_multianimal(self, layer: Points) -> bool:
         md = layer.metadata or {}
-        header = self._get_header_model(md)
-        if header is None:
-            return False
-        try:
-            inds = getattr(header, "individuals", None)
-            return bool(inds and len(inds) > 0 and str(inds[0]) != "")
-        except Exception:
-            return False
+        descriptor = self._get_descriptor(md)
+        return descriptor is not None and descriptor.multi_animal
 
     def get_config_colormap(self, layer: Points) -> str:
         md = layer.metadata or {}
@@ -187,15 +182,15 @@ class ColorSchemeResolver:
 
     def get_face_color_cycles(self, layer: Points) -> dict[str, dict]:
         md = layer.metadata or {}
-        header = self._get_header_model(md)
-        if header is None:
+        descriptor = self._get_descriptor(md)
+        if descriptor is None:
             return {}
 
         config_cmap = self.get_config_colormap(layer)
 
-        bodypart_cycles = build_color_cycles(header, config_cmap) or {}
+        bodypart_cycles = build_color_cycles(descriptor, config_cmap) or {}
         if self.is_multianimal(layer):
-            individual_cycles = build_color_cycles(header, DEFAULT_MULTI_ANIMAL_INDIVIDUAL_CMAP) or {}
+            individual_cycles = build_color_cycles(descriptor, DEFAULT_MULTI_ANIMAL_INDIVIDUAL_CMAP) or {}
         else:
             individual_cycles = bodypart_cycles
 
@@ -281,7 +276,7 @@ class ColorSchemeResolver:
         return out
 
     # ------------------------------------------------------------------
-    # Config/header resolution
+    # Config/descriptor resolution
     # ------------------------------------------------------------------
     def _resolve_project_config_path(self, layer: Points) -> Path | None:
         """
@@ -302,45 +297,35 @@ class ColorSchemeResolver:
         )
         return ctx.config_path
 
-    def _load_config_header(self, config_path: Path) -> DLCHeaderModel | None:
-        """Load DLCHeaderModel from config.yaml with caching."""
+    def _load_config_descriptor(self, config_path: Path) -> LabeledDataDescriptor | None:
+        """The descriptor config.yaml describes, cached by path."""
         cache_key = str(config_path)
-        if cache_key in self._config_header_cache:
-            return self._config_header_cache[cache_key]
+        if cache_key in self._config_descriptor_cache:
+            return self._config_descriptor_cache[cache_key]
 
-        hdr: DLCHeaderModel | None = None
+        descriptor: LabeledDataDescriptor | None = None
         try:
-            cfg = io.load_config(str(config_path))
-            hdr = DLCHeaderModel.from_config(cfg)
+            descriptor = descriptor_from_config(io.load_config(str(config_path)))
         except Exception:
-            logger.debug("Failed to load DLC header from config %s", config_path, exc_info=True)
-            hdr = None
+            logger.debug("Failed to read the labels config %s describes", config_path, exc_info=True)
 
-        self._config_header_cache[cache_key] = hdr
-        return hdr
+        self._config_descriptor_cache[cache_key] = descriptor
+        return descriptor
 
-    def _get_config_header_for_layer(self, layer: Points) -> DLCHeaderModel | None:
+    def _get_config_descriptor_for_layer(self, layer: Points) -> LabeledDataDescriptor | None:
         cfg_path = self._resolve_project_config_path(layer)
         if cfg_path is None:
             return None
-        return self._load_config_header(cfg_path)
+        return self._load_config_descriptor(cfg_path)
 
-    def _categories_from_header(self, header: object | None, prop: str) -> list[str]:
-        """Extract ordered categories from a DLCHeaderModel-like object."""
-        if header is None:
+    def _categories_from_descriptor(self, descriptor: LabeledDataDescriptor | None, prop: str) -> list[str]:
+        """Ordered categories of ``prop``: every label, or the individuals."""
+        if descriptor is None:
             return []
-
-        try:
-            if prop == "label":
-                return [str(x) for x in getattr(header, "bodyparts", [])]
-            if prop == "id":
-                individuals = [str(x) for x in getattr(header, "individuals", [])]
-                # Single-animal headers often encode individuals as ['']
-                individuals = [x for x in individuals if x != ""]
-                return individuals
-        except Exception:
-            logger.debug("Failed to extract categories from header", exc_info=True)
-
+        if prop == "label":
+            return label_names(descriptor)
+        if prop == "id":
+            return list(descriptor.individuals)
         return []
 
     def get_config_categories(self, layer: Points, prop: str) -> list[str]:
@@ -349,36 +334,36 @@ class ColorSchemeResolver:
 
         Resolution order:
         1) config.yaml for the target layer's project
-        2) embedded layer header
+        2) the layer's descriptor
         3) cycle keys
 
         Special fallback:
-        - if prop == 'id' and config/header individuals are absent/empty,
+        - if prop == 'id' and config/descriptor individuals are absent/empty,
           fall back to bodyparts, then cycle keys
         """
         md = layer.metadata or {}
         cycles = md.get("face_color_cycles") or {}
 
         # 1) config.yaml
-        cfg_header = self._get_config_header_for_layer(layer)
-        names = self._categories_from_header(cfg_header, prop)
+        cfg_descriptor = self._get_config_descriptor_for_layer(layer)
+        names = self._categories_from_descriptor(cfg_descriptor, prop)
         if names:
             return names
 
         # If individual mode requested but config has no individuals, fall back to bodyparts
         if prop == "id":
-            names = self._categories_from_header(cfg_header, "label")
+            names = self._categories_from_descriptor(cfg_descriptor, "label")
             if names:
                 return names
 
-        # 2) embedded header
-        embedded_header = self._get_header_model(md)
-        names = self._categories_from_header(embedded_header, prop)
+        # 2) the layer's descriptor
+        layer_descriptor = self._get_descriptor(md)
+        names = self._categories_from_descriptor(layer_descriptor, prop)
         if names:
             return names
 
         if prop == "id":
-            names = self._categories_from_header(embedded_header, "label")
+            names = self._categories_from_descriptor(layer_descriptor, "label")
             if names:
                 return names
 
@@ -449,7 +434,7 @@ class ColorSchemePanel(QWidget):
         self,
         viewer,
         get_color_mode: Callable[[], str],
-        get_header_model: Callable[[dict], object | None],
+        get_descriptor: Callable[[dict], LabeledDataDescriptor | None],
         parent: QWidget | None = None,
     ):
         super().__init__(parent)
@@ -462,7 +447,7 @@ class ColorSchemePanel(QWidget):
         self._resolver = ColorSchemeResolver(
             viewer=viewer,
             get_color_mode=get_color_mode,
-            get_header_model=get_header_model,
+            get_descriptor=get_descriptor,
         )
 
         self._toggle = QCheckBox("Show all keypoints from config.yaml", self)

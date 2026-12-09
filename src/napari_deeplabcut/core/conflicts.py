@@ -9,14 +9,11 @@ from napari_deeplabcut.config.models import AnnotationKind, OverwriteConflictRep
 from napari_deeplabcut.core import schemas as dlc_schemas
 from napari_deeplabcut.core.dataframes import (
     build_overwrite_conflict_report,
-    complete_df_for_save,
-    form_df_from_validated,
     keypoint_conflicts,
     keypoint_deletions,
-    set_df_scorer,
 )
 from napari_deeplabcut.core.errors import AmbiguousSaveError, MissingProvenanceError
-from napari_deeplabcut.core.io import DLC_CANONICAL_H5_KEY
+from napari_deeplabcut.core.io import DLC_CANONICAL_H5_KEY, existing_save_table, layer_save_table, save_descriptor
 from napari_deeplabcut.core.metadata import parse_points_metadata
 from napari_deeplabcut.core.project_paths import infer_dlc_project_from_points_meta
 from napari_deeplabcut.core.provenance import (
@@ -70,37 +67,12 @@ def compute_overwrite_report_for_points_save(
     # - core.io imports dataframe helpers and metadata parsing
 
     attrs = dlc_schemas.PointsLayerAttributesModel.model_validate(attributes or {})
-    pts_meta: PointsMetadata = parse_points_metadata(attrs.metadata, drop_header=False)
-
-    if not pts_meta.header:
-        raise ValueError("Layer metadata must include a valid DLC header to write keypoints.")
-
-    points = dlc_schemas.PointsDataModel.model_validate({"data": data})
-    props = dlc_schemas.KeypointPropertiesModel.model_validate(attrs.properties)
-
-    # Bundle + validate cross-field invariants exactly like the writer
-    ctx = dlc_schemas.PointsWriteInputModel.model_validate(
-        {
-            "points": points,
-            "meta": pts_meta,
-            "props": props,
-        }
-    )
-
-    df_new = form_df_from_validated(ctx)
+    pts_meta: PointsMetadata = parse_points_metadata(attrs.metadata, drop_descriptor=False)
 
     out_path, target_scorer, source_kind = resolve_output_path_from_metadata(attributes)
 
-    if target_scorer:
-        df_new = set_df_scorer(df_new, target_scorer)
-
-    header_for_save = pts_meta.header.with_scorer(target_scorer) if target_scorer else pts_meta.header
-
-    df_new = complete_df_for_save(
-        df_new,
-        pts_meta=pts_meta,
-        header=header_for_save,
-    )
+    descriptor = save_descriptor(pts_meta, scorer=target_scorer)
+    df_new = layer_save_table(data, pts_meta, attrs.properties, descriptor=descriptor)
 
     # Never write back to machine sources without an explicit promotion target
     if not out_path and source_kind == AnnotationKind.MACHINE:
@@ -131,8 +103,7 @@ def compute_overwrite_report_for_points_save(
         elif len(candidates) == 1:
             out = candidates[0]
         else:
-            scorer = target_scorer or pts_meta.header.scorer
-            out = root_path / f"CollectedData_{scorer}.h5"
+            out = root_path / f"CollectedData_{descriptor.scorer}.h5"
     else:
         out = Path(out_path)
 
@@ -151,10 +122,7 @@ def compute_overwrite_report_for_points_save(
     if not out.exists():
         return None
 
-    try:
-        df_old = pd.read_hdf(out, key=DLC_CANONICAL_H5_KEY)
-    except (KeyError, ValueError):
-        df_old = pd.read_hdf(out)
+    df_old = existing_save_table(out, columns=df_new.columns)
 
     key_conflict = keypoint_conflicts(df_old, df_new)
 

@@ -326,10 +326,10 @@ def test_ensure_mpl_canvas_docked_missing_window(keypoint_controls, qtbot):
 
 
 @pytest.mark.usefixtures("qtbot")
-def test_trajectory_loader_ignores_invalid_properties(viewer, keypoint_controls, make_real_header_factory):
-    header = make_real_header_factory(individuals=("",))
+def test_trajectory_loader_ignores_invalid_properties(viewer, keypoint_controls, make_descriptor_factory):
+    descriptor = make_descriptor_factory()
     md = populate_keypoint_layer_properties(
-        header,
+        descriptor,
         labels=["bodypart1"],
         ids=[""],
         likelihood=np.array([1.0], dtype=float),
@@ -473,17 +473,9 @@ def test_widget_map_keypoints_writes_to_config(keypoint_controls, qtbot, points,
     points.metadata["project"] = str(project_dir)
     points.metadata["tables"] = {"superanimal_quadruped": {}}
 
-    import pandas as pd
+    from .conftest import make_descriptor
 
-    from napari_deeplabcut.config.models import DLCHeaderModel
-
-    cols = pd.MultiIndex.from_product(
-        [["S"], [""], ["bp1", "bp2"], ["x", "y"]],
-        names=["scorer", "individuals", "bodyparts", "coords"],
-    )
-    points.metadata["header"] = DLCHeaderModel(
-        columns=cols,
-    )
+    points.metadata["descriptor"] = make_descriptor(bodyparts=("bp1", "bp2"))
 
     # Ensure config file exists (some setups create it already; this is safe)
     Path(config_path).write_text("{}", encoding="utf-8")
@@ -532,7 +524,7 @@ def test_read_config_injects_tables_metadata(tmp_path):
         "scorer": "Tester",
         "date": "2026-03-27",
         "multianimalproject": False,
-        "identity": "",
+        "identity": None,
         "project_path": str(tmp_path),
         "bodyparts": ["bp1", "bp2"],
         "skeleton": [],

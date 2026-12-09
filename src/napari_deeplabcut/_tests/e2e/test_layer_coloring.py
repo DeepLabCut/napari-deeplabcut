@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from napari.layers import Points
 
-from napari_deeplabcut.config.models import DLCHeaderModel
+from napari_deeplabcut.core.layer_keypoints import descriptor_from_metadata, label_names
 from napari_deeplabcut.widget_factory import get_existing_keypoint_controls
 
 from .utils import _cycles_from_policy, _make_minimal_dlc_project, _scheme_from_policy
@@ -34,7 +34,7 @@ def test_config_placeholder_points_layer_colors_after_first_keypoint_added(viewe
     # 2) Placeholder should carry the policy input we rely on
     md = placeholder.metadata or {}
     assert "config_colormap" in md, "Expected config_colormap in metadata for config.yaml placeholder layer"
-    assert "header" in md, "Expected header in metadata for config.yaml placeholder layer"
+    assert "descriptor" in md, "Expected descriptor in metadata for config.yaml placeholder layer"
 
     # 3) Begin editing: add bodypart1 then bodypart2
     store = controls.get_layer_store(placeholder)
@@ -55,12 +55,11 @@ def test_config_placeholder_points_layer_colors_after_first_keypoint_added(viewe
     assert np.allclose(c0, expected0, atol=1e-6), f"color mismatch for {label0!r}: got={c0}, expected={expected0}"
 
     # Ensure the second add targets a different bodypart.
-    hdr = placeholder.metadata.get("header")
-    assert hdr is not None, "Expected header in placeholder metadata"
+    descriptor = descriptor_from_metadata(placeholder.metadata)
+    assert descriptor is not None, "Expected descriptor in placeholder metadata"
 
-    header_model = hdr if isinstance(hdr, DLCHeaderModel) else DLCHeaderModel.model_validate(hdr)
-    all_bodyparts = list(header_model.bodyparts)
-    assert all_bodyparts, "Header has no bodyparts; cannot drive second add deterministically."
+    all_bodyparts = label_names(descriptor)
+    assert all_bodyparts, "Descriptor has no bodyparts; cannot drive second add deterministically."
 
     label_alt = next((bp for bp in all_bodyparts if str(bp) != label0), None)
     assert label_alt is not None, f"Only one bodypart present; cannot add a second distinct keypoint. label0={label0!r}"
@@ -108,7 +107,7 @@ def test_config_placeholder_multianimal_colors_by_id_after_first_keypoint_added(
     # 2) Must carry policy inputs; exact cycles are derived, not metadata-authored
     md = placeholder.metadata or {}
     assert "config_colormap" in md, "Expected config_colormap in metadata"
-    assert "header" in md, "Expected header in metadata"
+    assert "descriptor" in md, "Expected descriptor in metadata"
 
     expected_cycles = _cycles_from_policy(placeholder)
     id_cycles = expected_cycles["id"]
@@ -164,7 +163,7 @@ def test_color_scheme_resolver_single_animal_active_then_config_bodyparts(
     - open config first -> placeholder points layer
     - add one visible keypoint to placeholder
     - resolver in ACTIVE mode should show only the visible/current keypoint(s)
-    - resolver in CONFIG mode should show all bodyparts from config/header policy
+    - resolver in CONFIG mode should show all bodyparts from config/descriptor policy
     """
     project, config_path, labeled_folder, _h5_path = _make_minimal_dlc_project(tmp_path)
 
@@ -208,11 +207,10 @@ def test_color_scheme_resolver_single_animal_active_then_config_bodyparts(
     actual_active = resolver.resolve(show_config_keypoints=False)
     assert actual_active == expected_active
 
-    # CONFIG mode: assert against all configured bodyparts from the resolved header policy.
-    hdr = placeholder.metadata.get("header")
-    assert hdr is not None, "Expected header in placeholder metadata"
-    header_model = hdr if isinstance(hdr, DLCHeaderModel) else DLCHeaderModel.model_validate(hdr)
-    config_names = [str(x) for x in header_model.bodyparts]
+    # CONFIG mode: assert against all configured bodyparts from the resolved descriptor policy.
+    descriptor = descriptor_from_metadata(placeholder.metadata)
+    assert descriptor is not None, "Expected descriptor in placeholder metadata"
+    config_names = label_names(descriptor)
 
     expected_config = _scheme_from_policy(placeholder, "label", config_names)
     actual_config = resolver.resolve(show_config_keypoints=True)
@@ -231,7 +229,7 @@ def test_color_scheme_resolver_multianimal_active_then_config_individuals(
     - open multi-animal config first -> placeholder points layer
     - add one keypoint for animal1
     - resolver in ACTIVE mode should show only currently visible active individual(s)
-    - resolver in CONFIG mode should show all configured individuals from config/header policy
+    - resolver in CONFIG mode should show all configured individuals from config/descriptor policy
     """
     _, config_path = multianimal_config_project
 
@@ -344,10 +342,9 @@ def test_color_scheme_panel_update_scheme_pushes_resolver_to_display_without_for
     panel._toggle.setChecked(True)
     panel._toggle.blockSignals(False)
 
-    hdr = placeholder.metadata.get("header")
-    assert hdr is not None, "Expected header in placeholder metadata"
-    header_model = hdr if isinstance(hdr, DLCHeaderModel) else DLCHeaderModel.model_validate(hdr)
-    expected_config_names = [str(x) for x in header_model.bodyparts]
+    descriptor = descriptor_from_metadata(placeholder.metadata)
+    assert descriptor is not None, "Expected descriptor in placeholder metadata"
+    expected_config_names = label_names(descriptor)
     expected_config = _scheme_from_policy(placeholder, active_prop, expected_config_names)
     panel.update_scheme()
     assert panel.display.scheme_dict == expected_config
@@ -359,17 +356,16 @@ def test_numeric_keypoint_names_color_categorically(viewer, qtbot, tmp_path):
 
     This is what the removed `guess_continuous` monkeypatch existed to correct: napari
     selects a continuous colormap when a feature column looks numeric. The plugin now
-    relies on DLCHeaderModel string-normalising every header level instead, so the values
-    napari receives are never numeric. The header tests stop before napari sees anything,
-    so only an end-to-end case covers that claim.
+    relies on the layer's descriptor holding every keypoint name as text instead, so the
+    values napari receives are never numeric. Descriptor tests stop before napari sees
+    anything, so only an end-to-end case covers that claim. A config cannot declare numeric names
+    (DeepLabCut's config schema refuses them), so the names come from the H5 file.
     """
-    _, config_path, _, _ = _make_minimal_dlc_project(tmp_path, bodyparts=[1, 2])
+    _, _, _, h5_path = _make_minimal_dlc_project(tmp_path, bodyparts=[1, 2])
 
-    viewer.open(str(config_path), plugin="napari-deeplabcut")
+    viewer.open(str(h5_path), plugin="napari-deeplabcut")
     qtbot.waitUntil(lambda: any(isinstance(ly, Points) for ly in viewer.layers), timeout=5000)
     layer = next(ly for ly in viewer.layers if isinstance(ly, Points))
-
-    layer.add(np.array([0.0, 20.0, 10.0], dtype=float))
     qtbot.waitUntil(lambda: layer.data is not None and len(layer.data) == 1, timeout=2000)
     qtbot.waitUntil(lambda: layer.face_color_mode == "cycle", timeout=5000)
 

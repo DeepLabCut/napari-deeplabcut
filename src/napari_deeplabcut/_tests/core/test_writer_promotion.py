@@ -7,13 +7,15 @@ import pandas as pd
 import pytest
 
 from napari_deeplabcut import _writer
-from napari_deeplabcut.config.models import AnnotationKind, DLCHeaderModel
+from napari_deeplabcut.config.models import AnnotationKind
 from napari_deeplabcut.core.errors import MissingProvenanceError
 from napari_deeplabcut.ui import dialogs
 
+from ..conftest import make_descriptor
+
 
 def _make_minimal_points_metadata(
-    root: Path, header, *, name: str, kind: AnnotationKind, save_target: dict | None = None
+    root: Path, descriptor, *, name: str, kind: AnnotationKind, save_target: dict | None = None
 ):
     # Minimal metadata payload compatible with form_df usage
     md = {
@@ -24,8 +26,8 @@ def _make_minimal_points_metadata(
             "likelihood": [1.0, 1.0],
         },
         "metadata": {
-            "header": header,
-            "paths": ["img000.png", "img000.png"],  # indices 0 and 1 refer to same img for simplicity
+            "descriptor": descriptor,
+            "paths": ["labeled-data/test/img000.png"],  # both points are on frame 0
             "root": str(root),
             "io": {
                 "schema_version": 1,
@@ -46,15 +48,10 @@ def _read_keypoints_h5(p: Path) -> pd.DataFrame:
 
 
 def test_writer_aborts_if_machine_source_without_save_target(tmp_path: Path):
-    # Create minimal header for single animal: scorer/bodyparts/coords
-    cols = pd.MultiIndex.from_product(
-        [["John"], ["bodypart1", "bodypart2"], ["x", "y"]],
-        names=["scorer", "bodyparts", "coords"],
-    )
-    header = DLCHeaderModel(columns=cols)
+    descriptor = make_descriptor(bodyparts=("bodypart1", "bodypart2"), scorer="John")
 
     metadata = _make_minimal_points_metadata(
-        tmp_path, header, name="machinelabels-iter0", kind=AnnotationKind.MACHINE, save_target=None
+        tmp_path, descriptor, name="machinelabels-iter0", kind=AnnotationKind.MACHINE, save_target=None
     )
 
     points = np.array(
@@ -70,12 +67,12 @@ def test_writer_aborts_if_machine_source_without_save_target(tmp_path: Path):
 
 
 def test_writer_promotion_writes_collecteddata_and_rewrites_scorer(tmp_path: Path, monkeypatch):
-    # Build minimal header for single animal
+    # Minimal single-animal descriptor
     cols = pd.MultiIndex.from_product(
         [["machine"], ["bodypart1", "bodypart2"], ["x", "y"]],
         names=["scorer", "bodyparts", "coords"],
     )
-    header = DLCHeaderModel(columns=cols)
+    descriptor = make_descriptor(bodyparts=("bodypart1", "bodypart2"), scorer="machine")
 
     # Ensure overwrite confirm always returns True
     monkeypatch.setattr(dialogs, "maybe_confirm_overwrite", lambda *args, **kwargs: True)
@@ -92,7 +89,7 @@ def test_writer_promotion_writes_collecteddata_and_rewrites_scorer(tmp_path: Pat
 
     metadata = _make_minimal_points_metadata(
         tmp_path,
-        header,
+        descriptor,
         name="machinelabels-iter0",
         kind=AnnotationKind.MACHINE,
         save_target=save_target,
@@ -100,7 +97,7 @@ def test_writer_promotion_writes_collecteddata_and_rewrites_scorer(tmp_path: Pat
 
     # Create a dummy machine file and snapshot it (writer must not touch it)
     machine_path = tmp_path / "machinelabels-iter0.h5"
-    df_machine = pd.DataFrame(np.nan, columns=cols, index=["img000.png"])
+    df_machine = pd.DataFrame(np.nan, columns=cols, index=["labeled-data/test/img000.png"])
     df_machine.to_hdf(machine_path, key="df_with_missing", mode="w")
     machine_before = _read_keypoints_h5(machine_path)
 

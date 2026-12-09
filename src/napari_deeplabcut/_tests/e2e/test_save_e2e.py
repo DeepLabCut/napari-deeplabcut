@@ -4,10 +4,11 @@ import numpy as np
 import pandas as pd
 import pytest
 import yaml
+from dlccore.io.labeled_data import LabeledDataDescriptor
 from napari.layers import Points
 
-from napari_deeplabcut.config.models import DLCHeaderModel
 from napari_deeplabcut.core.io import _read_hdf_any_key
+from napari_deeplabcut.core.layer_keypoints import descriptor_from_metadata
 from napari_deeplabcut.core.layer_lifecycle import PlaceholderConfigAction
 
 from .utils import (
@@ -87,11 +88,10 @@ def _append_bodypart_to_config(config_path: Path, bodypart: str) -> None:
         config_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
 
 
-def _header_model_for_layer(layer: Points) -> DLCHeaderModel:
-    hdr = (layer.metadata or {}).get("header")
-    if isinstance(hdr, DLCHeaderModel):
-        return hdr
-    return DLCHeaderModel.model_validate(hdr)
+def _descriptor_for_layer(layer: Points) -> LabeledDataDescriptor:
+    descriptor = descriptor_from_metadata(layer.metadata)
+    assert descriptor is not None, "Expected a descriptor in layer metadata"
+    return descriptor
 
 
 @pytest.mark.usefixtures("qtbot")
@@ -124,10 +124,10 @@ def test_single_animal_direct_h5_roundtrip_preserves_sa_format(
     store = keypoint_controls.get_layer_store(layer)
     assert store is not None
 
-    # Internal diagnostic: direct H5 read already normalizes SA -> canonical_4 with individuals=[""]
-    hdr = _header_model_for_layer(layer)
-    assert hdr.as_multiindex().nlevels == 4
-    assert hdr.individuals == [""]
+    # Internal diagnostic: direct H5 read gives a single-animal descriptor (no individuals)
+    descriptor = _descriptor_for_layer(layer)
+    assert not descriptor.multi_animal
+    assert descriptor.individuals == ()
 
     # Edit existing bodypart and save
     _set_or_add_bodypart_xy(layer, store, "bodypart1", x=101.0, y=202.0)
@@ -188,8 +188,10 @@ def test_single_animal_gt_then_config_merge_preserves_sa_format(
     store = keypoint_controls.get_layer_store(layer)
     assert store is not None
 
-    hdr = _header_model_for_layer(layer)
-    assert "bodypart2" in hdr.bodyparts, f"Expected merged header to contain bodypart2, got {hdr.bodyparts}"
+    descriptor = _descriptor_for_layer(layer)
+    assert "bodypart2" in descriptor.bodyparts, (
+        f"Expected merged descriptor to contain bodypart2, got {descriptor.bodyparts}"
+    )
     assert "bodypart2" in [kp.label for kp in store._keypoints], (
         f"Store keypoints are stale after config merge: {store._keypoints}"
     )
@@ -244,8 +246,10 @@ def test_single_animal_config_first_then_folder_new_bodypart_preserves_sa_format
     store = keypoint_controls.get_layer_store(layer)
     assert store is not None
 
-    hdr = _header_model_for_layer(layer)
-    assert "bodypart2" in hdr.bodyparts, f"Expected config-first layer header to contain bodypart2, got {hdr.bodyparts}"
+    descriptor = _descriptor_for_layer(layer)
+    assert "bodypart2" in descriptor.bodyparts, (
+        f"Expected config-first layer descriptor to contain bodypart2, got {descriptor.bodyparts}"
+    )
 
     _set_or_add_bodypart_xy(layer, store, "bodypart2", x=55.0, y=66.0)
 

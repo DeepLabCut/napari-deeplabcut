@@ -7,25 +7,19 @@ from napari_deeplabcut.config.models import AnnotationKind
 from napari_deeplabcut.core import keypoints
 from napari_deeplabcut.core.layers import is_machine_layer, populate_keypoint_layer_properties
 
+from ..conftest import make_descriptor
 
-class HeaderStub:
-    """Minimal stand-in for DLCHeaderModel.
 
-    In DLC single-animal projects, there is no individuals level; your code
-    treats that as individuals == [''] so ids[0] is falsy. In multi-animal,
-    individuals contains names like ['animal1', ...] so ids[0] is truthy. [3](https://forum.image.sc/t/how-to-generate-h5-files-from-pre-collected-data/61936)
-    """
-
-    def __init__(self, bodyparts=("bp1", "bp2"), individuals=("",)):
-        self.bodyparts = list(bodyparts)
-        self.individuals = list(individuals)
+def _descriptor(bodyparts=("bp1", "bp2"), individuals=()):
+    """A layer descriptor; single-animal (no individuals) unless ``individuals`` is given."""
+    return make_descriptor(bodyparts=bodyparts, individuals=individuals)
 
 
 @pytest.fixture
 def patch_color_cycles(monkeypatch):
     """Make build_color_cycles deterministic and independent of colormap internals."""
 
-    def fake_build_color_cycles(header, colormap):
+    def fake_build_color_cycles(descriptor, colormap):
         # Must return cycles for both candidate face_color properties.
         return {
             "label": {"bp1": "red", "bp2": "blue"},
@@ -41,9 +35,9 @@ def patch_color_cycles(monkeypatch):
 
 
 def test_single_animal_uses_label_for_face_color_and_text(patch_color_cycles):
-    """Single-animal: no individuals dimension => ids[0] is falsy, use label. [3](https://forum.image.sc/t/how-to-generate-h5-files-from-pre-collected-data/61936)"""
-    header = HeaderStub(bodyparts=("bp1", "bp2"), individuals=("",))  # single-animal sentinel
-    md = populate_keypoint_layer_properties(header)
+    """Single-animal: the descriptor has no individuals => use label. [3](https://forum.image.sc/t/how-to-generate-h5-files-from-pre-collected-data/61936)"""
+    descriptor = _descriptor(bodyparts=("bp1", "bp2"))  # single-animal
+    md = populate_keypoint_layer_properties(descriptor)
 
     assert md["face_color"] == "label"
     assert md["text"] == "label"
@@ -51,9 +45,9 @@ def test_single_animal_uses_label_for_face_color_and_text(patch_color_cycles):
 
 
 def test_multi_animal_uses_id_for_face_color_and_text(patch_color_cycles):
-    """Multi-animal: individuals dimension present => ids[0] truthy, use id. [3](https://forum.image.sc/t/how-to-generate-h5-files-from-pre-collected-data/61936)"""
-    header = HeaderStub(bodyparts=("bp1", "bp2"), individuals=("animal1", "animal2"))
-    md = populate_keypoint_layer_properties(header)
+    """Multi-animal: the descriptor has individuals => use id. [3](https://forum.image.sc/t/how-to-generate-h5-files-from-pre-collected-data/61936)"""
+    descriptor = _descriptor(bodyparts=("bp1", "bp2"), individuals=("animal1", "animal2"))
+    md = populate_keypoint_layer_properties(descriptor)
 
     assert md["face_color"] == "id"
     assert md["text"] == "{id}–{label}"
@@ -67,8 +61,8 @@ def test_multi_animal_uses_id_for_face_color_and_text(patch_color_cycles):
 
 def test_empty_ids_must_not_crash_defaults_to_label(patch_color_cycles):
     """Regression guard for the E2E failure: ids[0] must not be assumed."""
-    header = HeaderStub(bodyparts=("bp1", "bp2"), individuals=("",))
-    md = populate_keypoint_layer_properties(header, labels=["bp1"], ids=[])
+    descriptor = _descriptor(bodyparts=("bp1", "bp2"))
+    md = populate_keypoint_layer_properties(descriptor, labels=["bp1"], ids=[])
 
     # When ids is empty, treat like single-animal (label-based) rather than crashing.
     assert md["face_color"] == "label"
@@ -77,8 +71,8 @@ def test_empty_ids_must_not_crash_defaults_to_label(patch_color_cycles):
 
 
 def test_empty_labels_and_ids_produce_empty_properties(patch_color_cycles):
-    header = HeaderStub(bodyparts=(), individuals=())
-    md = populate_keypoint_layer_properties(header, labels=[], ids=[], likelihood=None)
+    descriptor = _descriptor(bodyparts=("bp1",))
+    md = populate_keypoint_layer_properties(descriptor, labels=[], ids=[], likelihood=None)
 
     assert md["properties"]["label"] == []
     assert md["properties"]["id"] == []
@@ -95,13 +89,13 @@ def test_empty_labels_and_ids_produce_empty_properties(patch_color_cycles):
 
 def test_valid_is_thresholded_by_pcutoff(patch_color_cycles):
     """Likelihood is per-frame confidence in DLC outputs; valid derived via cutoff. [1](https://deeplabcut.github.io/DeepLabCut/docs/HelperFunctions.html)[4](https://forum.image.sc/t/what-to-do-with-likelihoods-0-95/45897)"""
-    header = HeaderStub(bodyparts=("bp1", "bp2"), individuals=("",))
+    descriptor = _descriptor(bodyparts=("bp1", "bp2"))
     likelihood = np.array([0.2, 0.9], dtype=float)
 
     md = populate_keypoint_layer_properties(
-        header,
+        descriptor,
         labels=["bp1", "bp2"],
-        ids=[""],  # single-animal sentinel
+        ids=[""],  # single-animal
         likelihood=likelihood,
         pcutoff=0.6,
     )
@@ -110,8 +104,8 @@ def test_valid_is_thresholded_by_pcutoff(patch_color_cycles):
 
 def test_default_likelihood_is_ones_of_len_labels(patch_color_cycles):
     """Default fallback behavior should be stable even when likelihood not provided."""
-    header = HeaderStub(bodyparts=("bp1", "bp2"), individuals=("",))
-    md = populate_keypoint_layer_properties(header, labels=["bp1", "bp2"], ids=[""])
+    descriptor = _descriptor(bodyparts=("bp1", "bp2"))
+    md = populate_keypoint_layer_properties(descriptor, labels=["bp1", "bp2"], ids=[""])
 
     assert np.all(md["properties"]["likelihood"] == np.ones(2))
     assert np.all(md["properties"]["valid"] == (np.ones(2) > 0.6))
@@ -149,8 +143,8 @@ def test_is_machine_layer_false_for_missing_or_non_machine(metadata):
 def test_ids_as_pandas_series_single_animal_does_not_crash(patch_color_cycles):
     import pandas as pd
 
-    header = HeaderStub(bodyparts=("bp1",), individuals=("",))
-    md = populate_keypoint_layer_properties(header, labels=["bp1"], ids=pd.Series([""], name="individuals"))
+    descriptor = _descriptor(bodyparts=("bp1",))
+    md = populate_keypoint_layer_properties(descriptor, labels=["bp1"], ids=pd.Series([""], name="individuals"))
     assert md["face_color"] == "label"
     assert md["text"] == "label"
 
@@ -158,8 +152,10 @@ def test_ids_as_pandas_series_single_animal_does_not_crash(patch_color_cycles):
 def test_ids_as_empty_pandas_series_does_not_crash_defaults_to_label(patch_color_cycles):
     import pandas as pd
 
-    header = HeaderStub(bodyparts=("bp1",), individuals=("",))
-    md = populate_keypoint_layer_properties(header, labels=["bp1"], ids=pd.Series([], dtype=str, name="individuals"))
+    descriptor = _descriptor(bodyparts=("bp1",))
+    md = populate_keypoint_layer_properties(
+        descriptor, labels=["bp1"], ids=pd.Series([], dtype=str, name="individuals")
+    )
     assert md["face_color"] == "label"
     assert md["text"] == "label"
     assert md["properties"]["id"] == []
@@ -168,7 +164,7 @@ def test_ids_as_empty_pandas_series_does_not_crash_defaults_to_label(patch_color
 def test_ids_as_pandas_series_multi_animal_uses_id(patch_color_cycles):
     import pandas as pd
 
-    header = HeaderStub(bodyparts=("bp1",), individuals=("animal1",))
-    md = populate_keypoint_layer_properties(header, labels=["bp1"], ids=pd.Series(["animal1"], name="individuals"))
+    descriptor = _descriptor(bodyparts=("bp1",), individuals=("animal1",))
+    md = populate_keypoint_layer_properties(descriptor, labels=["bp1"], ids=pd.Series(["animal1"], name="individuals"))
     assert md["face_color"] == "id"
     assert md["text"] == "{id}–{label}"

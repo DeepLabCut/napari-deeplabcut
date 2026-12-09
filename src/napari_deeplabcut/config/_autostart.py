@@ -23,10 +23,10 @@ def _is_dlc_points_layer(layer) -> bool:
     if not isinstance(layer, Points):
         return False
 
-    res = read_points_meta(layer, migrate_legacy=True, drop_controls=True, drop_header=False)
+    res = read_points_meta(layer, migrate_legacy=True, drop_controls=True, drop_descriptor=False)
     if hasattr(res, "errors"):
         return False
-    return res.header is not None
+    return res.descriptor is not None
 
 
 def _ensure_keypoint_controls_open(viewer) -> None:

@@ -10,29 +10,24 @@ import napari_deeplabcut.core.conflicts as conflicts_mod
 from napari_deeplabcut.config.models import AnnotationKind, DLCProjectContext
 from napari_deeplabcut.core.errors import AmbiguousSaveError, MissingProvenanceError
 
-
-class _HeaderStub:
-    def __init__(self, scorer: str | None = "scorerA"):
-        self.scorer = scorer
-
-    def with_scorer(self, scorer: str | None):
-        return _HeaderStub(scorer or self.scorer)
+from ..conftest import make_descriptor
 
 
 def _make_points_meta(
     *,
-    header_scorer: str | None = "scorerA",
+    descriptor_scorer: str | None = "scorerA",
     save_target=None,
     io_kind=AnnotationKind.GT,
     root: str | None = None,
 ):
-    header = None if header_scorer is None else _HeaderStub(header_scorer)
+    descriptor = None if descriptor_scorer is None else make_descriptor(scorer=descriptor_scorer)
     io = None if io_kind is None else SimpleNamespace(kind=io_kind)
     return SimpleNamespace(
-        header=header,
+        descriptor=descriptor,
         save_target=save_target,
         io=io,
         root=root,
+        paths=["labeled-data/test/img000.png"],
     )
 
 
@@ -41,34 +36,26 @@ def _stub_validation_pipeline(
     *,
     pts_meta,
     attrs_obj=None,
-    points_obj=None,
-    props_obj=None,
-    ctx_obj=None,
-    df_new=None,
     completed_df=None,
+    old_df=None,
+    stub_save_table=True,
+    stub_existing_table=True,
 ):
     """
-    Stub schema validation + parse_points_metadata + dataframe construction.
+    Stub schema validation + parse_points_metadata + save-table construction.
 
     This keeps tests focused on the routing/conflict logic rather than on
-    pydantic/schema correctness or dataframe save-scope expansion, which are
-    tested elsewhere.
+    pydantic/schema correctness or save-scope tables, which are tested elsewhere.
     """
     if attrs_obj is None:
         attrs_obj = SimpleNamespace(
             metadata={"some": "meta"},
             properties={"label": ["nose"], "id": [1]},
         )
-    if points_obj is None:
-        points_obj = SimpleNamespace(data="POINTS")
-    if props_obj is None:
-        props_obj = SimpleNamespace(properties="PROPS")
-    if ctx_obj is None:
-        ctx_obj = SimpleNamespace(ctx="CTX")
-    if df_new is None:
-        df_new = pd.DataFrame({"dummy": [1]})
     if completed_df is None:
-        completed_df = df_new
+        completed_df = pd.DataFrame({"completed": [1]})
+    if old_df is None:
+        old_df = pd.DataFrame({"old": [1]})
 
     monkeypatch.setattr(
         conflicts_mod.dlc_schemas.PointsLayerAttributesModel,
@@ -78,57 +65,37 @@ def _stub_validation_pipeline(
     monkeypatch.setattr(
         conflicts_mod,
         "parse_points_metadata",
-        lambda metadata, drop_header=False: pts_meta,
-    )
-    monkeypatch.setattr(
-        conflicts_mod.dlc_schemas.PointsDataModel,
-        "model_validate",
-        lambda payload: points_obj,
-    )
-    monkeypatch.setattr(
-        conflicts_mod.dlc_schemas.KeypointPropertiesModel,
-        "model_validate",
-        lambda payload: props_obj,
-    )
-    monkeypatch.setattr(
-        conflicts_mod.dlc_schemas.PointsWriteInputModel,
-        "model_validate",
-        lambda payload: ctx_obj,
-    )
-    monkeypatch.setattr(
-        conflicts_mod,
-        "form_df_from_validated",
-        lambda ctx: df_new,
+        lambda metadata, drop_descriptor=False: pts_meta,
     )
 
     seen = {}
 
-    def fake_complete_df_for_save(df, *, pts_meta, header):
-        seen["complete_df_for_save"] = (df, pts_meta, header)
+    def fake_layer_save_table(data, metadata, properties, *, descriptor):
+        seen["layer_save_table"] = (data, metadata, properties, descriptor)
         return completed_df
 
-    monkeypatch.setattr(
-        conflicts_mod,
-        "complete_df_for_save",
-        fake_complete_df_for_save,
-    )
+    def fake_existing_save_table(path, *, columns):
+        seen["existing_save_table"] = (Path(path), columns)
+        return old_df
+
+    if stub_save_table:
+        monkeypatch.setattr(conflicts_mod, "layer_save_table", fake_layer_save_table)
+    if stub_existing_table:
+        monkeypatch.setattr(conflicts_mod, "existing_save_table", fake_existing_save_table)
 
     return SimpleNamespace(
         attrs_obj=attrs_obj,
-        points_obj=points_obj,
-        props_obj=props_obj,
-        ctx_obj=ctx_obj,
-        df_new=df_new,
         completed_df=completed_df,
+        old_df=old_df,
         seen=seen,
     )
 
 
-def test_compute_overwrite_report_raises_when_header_missing(monkeypatch):
-    pts_meta = _make_points_meta(header_scorer=None)
-    _stub_validation_pipeline(monkeypatch, pts_meta=pts_meta)
+def test_compute_overwrite_report_raises_when_descriptor_missing(monkeypatch):
+    pts_meta = _make_points_meta(descriptor_scorer=None)
+    _stub_validation_pipeline(monkeypatch, pts_meta=pts_meta, stub_save_table=False)
 
-    with pytest.raises(ValueError, match="valid DLC header"):
+    with pytest.raises(ValueError, match="descriptor"):
         conflicts_mod.compute_overwrite_report_for_points_save(
             data=[[0, 1, 2]],
             attributes={"name": "points"},
@@ -235,8 +202,6 @@ def test_compute_overwrite_report_returns_report_for_existing_gt_file_with_confl
     out.touch()
 
     old_df = pd.DataFrame({"old": [1]})
-    raw_new_df = pd.DataFrame({"new": [1]})
-    promoted_df = pd.DataFrame({"promoted": [1]})
     completed_df = pd.DataFrame({"completed": [1]})
 
     key_conflict = object()
@@ -247,8 +212,8 @@ def test_compute_overwrite_report_returns_report_for_existing_gt_file_with_confl
     stub = _stub_validation_pipeline(
         monkeypatch,
         pts_meta=pts_meta,
-        df_new=raw_new_df,
         completed_df=completed_df,
+        old_df=old_df,
     )
 
     monkeypatch.setattr(
@@ -258,14 +223,6 @@ def test_compute_overwrite_report_returns_report_for_existing_gt_file_with_confl
     )
 
     seen = {}
-
-    def fake_set_df_scorer(df, scorer):
-        seen["set_df_scorer"] = (df, scorer)
-        return promoted_df
-
-    def fake_read_hdf(path, key=None):
-        seen.setdefault("read_hdf_calls", []).append((Path(path), key))
-        return old_df
 
     def fake_keypoint_conflicts(df_old, df_new):
         seen["keypoint_conflicts"] = (df_old, df_new)
@@ -279,26 +236,29 @@ def test_compute_overwrite_report_returns_report_for_existing_gt_file_with_confl
         seen["build_report"] = (conflicts, deletion_conflict, layer_name, destination_path)
         return report
 
-    monkeypatch.setattr(conflicts_mod, "set_df_scorer", fake_set_df_scorer)
-    monkeypatch.setattr(pd, "read_hdf", fake_read_hdf)
     monkeypatch.setattr(conflicts_mod, "keypoint_conflicts", fake_keypoint_conflicts)
     monkeypatch.setattr(conflicts_mod, "keypoint_deletions", fake_keypoint_deletions)
     monkeypatch.setattr(conflicts_mod, "build_overwrite_conflict_report", fake_build_report)
 
+    data = [[0, 1, 2]]
     result = conflicts_mod.compute_overwrite_report_for_points_save(
-        data=[[0, 1, 2]],
+        data=data,
         attributes={"name": "my-points-layer"},
     )
 
     assert result is report
-    assert seen["set_df_scorer"] == (raw_new_df, "target_scorer")
 
-    completed_input_df, completed_pts_meta, completed_header = stub.seen["complete_df_for_save"]
-    assert completed_input_df is promoted_df
-    assert completed_pts_meta is pts_meta
-    assert completed_header.scorer == "target_scorer"
+    saved_data, saved_meta, saved_properties, saved_descriptor = stub.seen["layer_save_table"]
+    assert saved_data is data
+    assert saved_meta is pts_meta
+    assert saved_properties is stub.attrs_obj.properties
+    assert saved_descriptor.scorer == "target_scorer"
+    assert not saved_descriptor.data_fields.has_likelihood
 
-    assert seen["read_hdf_calls"] == [(out, "df_with_missing")]
+    existing_path, existing_columns = stub.seen["existing_save_table"]
+    assert existing_path == out
+    assert existing_columns is completed_df.columns
+
     assert seen["keypoint_conflicts"] == (old_df, completed_df)
     assert seen["keypoint_deletions"] == (old_df, completed_df)
     assert seen["build_report"] == (
@@ -314,7 +274,6 @@ def test_compute_overwrite_report_returns_none_when_report_has_no_conflicts(monk
     out.touch()
 
     old_df = pd.DataFrame({"old": [1]})
-    new_df = pd.DataFrame({"new": [1]})
     completed_df = pd.DataFrame({"completed": [1]})
     report = SimpleNamespace(has_conflicts=False)
 
@@ -322,7 +281,7 @@ def test_compute_overwrite_report_returns_none_when_report_has_no_conflicts(monk
     _stub_validation_pipeline(
         monkeypatch,
         pts_meta=pts_meta,
-        df_new=new_df,
+        old_df=old_df,
         completed_df=completed_df,
     )
 
@@ -331,7 +290,6 @@ def test_compute_overwrite_report_returns_none_when_report_has_no_conflicts(monk
         "resolve_output_path_from_metadata",
         lambda attributes: (str(out), None, AnnotationKind.GT),
     )
-    monkeypatch.setattr(pd, "read_hdf", lambda path, key=None: old_df)
     monkeypatch.setattr(conflicts_mod, "keypoint_conflicts", lambda df_old, df_new: "conflicts")
     monkeypatch.setattr(conflicts_mod, "keypoint_deletions", lambda df_old, df_new: "deletions")
     monkeypatch.setattr(
@@ -352,17 +310,19 @@ def test_compute_overwrite_report_falls_back_when_keyed_hdf_read_fails(monkeypat
     out = tmp_path / "CollectedData_target.h5"
     out.touch()
 
-    old_df = pd.DataFrame({"old": [1]})
-    new_df = pd.DataFrame({"new": [1]})
-    completed_df = pd.DataFrame({"completed": [1]})
+    table = pd.DataFrame(
+        [[1.0, 2.0]],
+        index=pd.MultiIndex.from_tuples([("labeled-data", "test", "img000.png")]),
+        columns=pd.MultiIndex.from_product([["S"], ["nose"], ["x", "y"]], names=["scorer", "bodyparts", "coords"]),
+    )
     report = SimpleNamespace(has_conflicts=True)
 
     pts_meta = _make_points_meta(io_kind=AnnotationKind.GT)
     _stub_validation_pipeline(
         monkeypatch,
         pts_meta=pts_meta,
-        df_new=new_df,
-        completed_df=completed_df,
+        completed_df=table,
+        stub_existing_table=False,
     )
 
     monkeypatch.setattr(
@@ -375,12 +335,18 @@ def test_compute_overwrite_report_falls_back_when_keyed_hdf_read_fails(monkeypat
 
     def fake_read_hdf(path, key=None):
         calls.append((Path(path), key))
-        if key == "df_with_missing":
+        if key is not None:
             raise KeyError("missing key")
-        return old_df
+        return table
+
+    seen = {}
+
+    def fake_keypoint_conflicts(df_old, df_new):
+        seen["df_old"] = df_old
+        return "conflicts"
 
     monkeypatch.setattr(pd, "read_hdf", fake_read_hdf)
-    monkeypatch.setattr(conflicts_mod, "keypoint_conflicts", lambda df_old, df_new: "conflicts")
+    monkeypatch.setattr(conflicts_mod, "keypoint_conflicts", fake_keypoint_conflicts)
     monkeypatch.setattr(conflicts_mod, "keypoint_deletions", lambda df_old, df_new: "deletions")
     monkeypatch.setattr(
         conflicts_mod,
@@ -394,10 +360,8 @@ def test_compute_overwrite_report_falls_back_when_keyed_hdf_read_fails(monkeypat
     )
 
     assert result is report
-    assert calls == [
-        (out, "df_with_missing"),
-        (out, None),
-    ]
+    assert calls == [(out, "df_with_missing"), (out, "keypoints"), (out, None)]
+    pd.testing.assert_frame_equal(seen["df_old"], table)
 
 
 def test_compute_overwrite_report_passes_deletion_conflicts_to_report_builder(monkeypatch, tmp_path):
@@ -405,7 +369,6 @@ def test_compute_overwrite_report_passes_deletion_conflicts_to_report_builder(mo
     out.touch()
 
     old_df = pd.DataFrame({"old": [1]})
-    new_df = pd.DataFrame({"new": [1]})
     completed_df = pd.DataFrame({"completed": [1]})
 
     key_conflict = pd.DataFrame([[False]])
@@ -416,7 +379,7 @@ def test_compute_overwrite_report_passes_deletion_conflicts_to_report_builder(mo
     _stub_validation_pipeline(
         monkeypatch,
         pts_meta=pts_meta,
-        df_new=new_df,
+        old_df=old_df,
         completed_df=completed_df,
     )
 
@@ -425,7 +388,6 @@ def test_compute_overwrite_report_passes_deletion_conflicts_to_report_builder(mo
         "resolve_output_path_from_metadata",
         lambda attributes: (str(out), None, AnnotationKind.GT),
     )
-    monkeypatch.setattr(pd, "read_hdf", lambda path, key=None: old_df)
     monkeypatch.setattr(conflicts_mod, "keypoint_conflicts", lambda df_old, df_new: key_conflict)
     monkeypatch.setattr(conflicts_mod, "keypoint_deletions", lambda df_old, df_new: deletion_conflict)
 
@@ -469,7 +431,6 @@ def test_compute_overwrite_report_skips_deletions_for_machine_to_gt_promotion(
     out.touch()
 
     old_df = pd.DataFrame({"old": [1]})
-    new_df = pd.DataFrame({"new": [1]})
     completed_df = pd.DataFrame({"completed": [1]})
 
     key_conflict = pd.DataFrame(
@@ -493,7 +454,7 @@ def test_compute_overwrite_report_skips_deletions_for_machine_to_gt_promotion(
     _stub_validation_pipeline(
         monkeypatch,
         pts_meta=pts_meta,
-        df_new=new_df,
+        old_df=old_df,
         completed_df=completed_df,
     )
 
@@ -505,11 +466,6 @@ def test_compute_overwrite_report_skips_deletions_for_machine_to_gt_promotion(
             "target_scorer",
             AnnotationKind.MACHINE,
         ),
-    )
-    monkeypatch.setattr(
-        pd,
-        "read_hdf",
-        lambda path, key=None: old_df,
     )
     monkeypatch.setattr(
         conflicts_mod,
@@ -577,7 +533,6 @@ def test_compute_overwrite_report_returns_none_for_disjoint_machine_to_gt_promot
     out.touch()
 
     old_df = pd.DataFrame({"old": [1]})
-    new_df = pd.DataFrame({"new": [1]})
     completed_df = pd.DataFrame({"completed": [1]})
 
     no_overwrites = pd.DataFrame(
@@ -594,7 +549,7 @@ def test_compute_overwrite_report_returns_none_for_disjoint_machine_to_gt_promot
     _stub_validation_pipeline(
         monkeypatch,
         pts_meta=pts_meta,
-        df_new=new_df,
+        old_df=old_df,
         completed_df=completed_df,
     )
 
@@ -606,11 +561,6 @@ def test_compute_overwrite_report_returns_none_for_disjoint_machine_to_gt_promot
             "target_scorer",
             AnnotationKind.MACHINE,
         ),
-    )
-    monkeypatch.setattr(
-        pd,
-        "read_hdf",
-        lambda path, key=None: old_df,
     )
     monkeypatch.setattr(
         conflicts_mod,

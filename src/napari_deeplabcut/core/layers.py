@@ -8,11 +8,13 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 import numpy as np
+from dlccore.io.labeled_data import LabeledDataDescriptor
 from napari.layers import Image, Points, Shapes, Tracks
 from qtpy.QtCore import QTimer
 
-from napari_deeplabcut.config.models import AnnotationKind, DLCHeaderModel
+from napari_deeplabcut.config.models import AnnotationKind
 from napari_deeplabcut.core.keypoints import build_color_cycles
+from napari_deeplabcut.core.layer_keypoints import descriptor_from_metadata, id_names, label_names
 from napari_deeplabcut.utils.deprecations import deprecated
 
 T = TypeVar("T")
@@ -23,7 +25,7 @@ logger = logging.getLogger(__name__)
 
 # Helper to populate keypoint layer properties
 def populate_keypoint_layer_properties(
-    header: DLCHeaderModel,
+    descriptor: LabeledDataDescriptor,
     *,
     labels: Sequence[str] | None = None,
     ids: Sequence[str] | None = None,
@@ -38,39 +40,29 @@ def populate_keypoint_layer_properties(
 
     Notes
     -----
-    - Single-animal DLC: "individuals" level is effectively absent; we represent
-      that as ids[0] == "" (falsy) => color/text by label.
-    - Multi-animal DLC: ids[0] is a non-empty individual identifier => color/text by id.
+    - Multi-animal labels (``descriptor.multi_animal``) are colored and named by id, others by label.
+    - Without ``labels`` and ``ids``, the properties list every label and every id the descriptor allows,
+      as the choices of a layer with no points.
     - Must accept empty labels/ids/likelihood and must not assume ≥ 1 entry.
     """
 
     if labels is None:
-        labels = header.bodyparts
+        labels = label_names(descriptor)
     if ids is None:
-        ids = header.individuals
-    if likelihood is None:
-        likelihood_arr = np.ones(len(labels), dtype=float)
-    else:
-        likelihood_arr = np.asarray(likelihood, dtype=float)
+        ids = id_names(descriptor)
 
-    # 1) Normalize inputs to plain lists (Series-safe)
-    #    This prevents pandas Series truthiness errors.
-    labels_list = list(labels) if labels is not None else []
-    ids_list = list(ids) if ids is not None else []
+    # Plain lists (Series-safe): this prevents pandas Series truthiness errors.
+    labels_list = list(labels)
 
-    # 2) Likelihood: always numeric ndarray for vector ops
+    # Likelihood: always numeric ndarray for vector ops
     if likelihood is None:
         likelihood_arr = np.ones(len(labels_list), dtype=float)
     else:
         likelihood_arr = np.asarray(list(likelihood), dtype=float)
 
-    # 3) Determine single vs multi animal:
-    #    - empty ids => treat as single-animal (label-based)
-    #    - ids[0] == "" => also single-animal (label-based)
-    first_id = ids_list[0] if len(ids_list) > 0 else ""
-    use_id = bool(first_id)
+    use_id = descriptor.multi_animal
 
-    face_color_cycle_maps = build_color_cycles(header, colormap)
+    face_color_cycle_maps = build_color_cycles(descriptor, colormap)
     face_color_prop = "id" if use_id else "label"
 
     return {
@@ -91,7 +83,7 @@ def populate_keypoint_layer_properties(
         "border_width_is_relative": False,
         "size": size,
         "metadata": {
-            "header": header,
+            "descriptor": descriptor,
             "face_color_cycles": face_color_cycle_maps,
             "colormap_name": colormap,
             "paths": paths or [],
@@ -227,29 +219,6 @@ class LabelProgress:
     missing_points_by_individual: dict[str, int]
 
 
-def _get_header_model_from_metadata(md: dict) -> DLCHeaderModel | None:
-    if not isinstance(md, dict):
-        return None
-
-    hdr = md.get("header")
-    if hdr is None:
-        return None
-
-    if isinstance(hdr, DLCHeaderModel):
-        return hdr
-
-    if isinstance(hdr, dict):
-        try:
-            return DLCHeaderModel.model_validate(hdr)
-        except Exception:
-            return None
-
-    try:
-        return DLCHeaderModel(columns=hdr)
-    except Exception:
-        return None
-
-
 def get_uniform_point_size(layer: Points, *, default: int = 6) -> int:
     size = getattr(layer, "size", default)
     try:
@@ -313,14 +282,8 @@ def infer_frame_count(
 
 
 def infer_bodypart_count(layer: Points) -> int:
-    hdr = _get_header_model_from_metadata(getattr(layer, "metadata", {}) or {})
-    if hdr is None:
-        return 0
-
-    try:
-        return len([bp for bp in hdr.bodyparts if str(bp) != ""])
-    except Exception:
-        return 0
+    descriptor = descriptor_from_metadata(getattr(layer, "metadata", None))
+    return 0 if descriptor is None else len(label_names(descriptor))
 
 
 def infer_individual_count(layer: Points) -> int:
@@ -332,15 +295,8 @@ def infer_individual_count(layer: Points) -> int:
     - or individuals are empty / blank
     => returns 1
     """
-    hdr = _get_header_model_from_metadata(getattr(layer, "metadata", {}) or {})
-    if hdr is None:
-        return 1
-
-    try:
-        inds = [str(ind) for ind in hdr.individuals if str(ind) != ""]
-        return max(1, len(inds))
-    except Exception:
-        return 1
+    descriptor = descriptor_from_metadata(getattr(layer, "metadata", None))
+    return 1 if descriptor is None else max(1, len(descriptor.individuals))
 
 
 def _normalized_slot_id(value) -> str:

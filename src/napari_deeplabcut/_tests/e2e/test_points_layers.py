@@ -13,7 +13,7 @@ from napari_deeplabcut.napari_compat import unwrap
 def test_point_added_after_panel_size_change_inherits_size(
     viewer,
     keypoint_controls,
-    make_real_header_factory,
+    make_descriptor_factory,
     qtbot,
 ) -> None:
     """The panel-selected size is inherited by points added through the store."""
@@ -23,9 +23,9 @@ def test_point_added_after_panel_size_change_inherits_size(
         metadata={"paths": ["frame0.png", "frame1.png"]},
     )
 
-    header = make_real_header_factory(individuals=("",))
+    descriptor = make_descriptor_factory()
     md = populate_keypoint_layer_properties(
-        header,
+        descriptor,
         labels=["head"],
         ids=[""],
         likelihood=np.array([1.0], dtype=float),
@@ -67,14 +67,14 @@ def test_point_added_after_panel_size_change_inherits_size(
 
 
 @pytest.mark.usefixtures("qtbot")
-def test_on_insert_empty_points_layer_does_not_crash(viewer, make_real_header_factory):
+def test_on_insert_empty_points_layer_does_not_crash(viewer, make_descriptor_factory):
     """
     Contract: inserting an empty Points layer must not crash.
     This guards against KeyError: nan coming from napari cycle colormap logic.
     """
-    header = make_real_header_factory(individuals=("animal1",))  # either is fine
+    descriptor = make_descriptor_factory(individuals=("animal1",))  # either is fine
     md = populate_keypoint_layer_properties(
-        header,
+        descriptor,
         labels=[],  # empty properties
         ids=[],  # empty properties
         likelihood=np.array([], dtype=float),
@@ -90,14 +90,14 @@ def test_on_insert_empty_points_layer_does_not_crash(viewer, make_real_header_fa
 
 
 @pytest.mark.usefixtures("qtbot")
-def test_on_insert_empty_points_layer_does_not_enable_cycle_mode(viewer, make_real_header_factory):
+def test_on_insert_empty_points_layer_does_not_enable_cycle_mode(viewer, make_descriptor_factory):
     """
     Contract: for empty layers, widget should not set face_color_mode='cycle'
     (or should otherwise avoid the cycle colormap path that crashes on nan).
     """
-    header = make_real_header_factory(individuals=("",))  # single animal
+    descriptor = make_descriptor_factory()  # single animal
     md = populate_keypoint_layer_properties(
-        header,
+        descriptor,
         labels=[],
         ids=[],
         likelihood=np.array([], dtype=float),
@@ -114,16 +114,16 @@ def test_on_insert_empty_points_layer_does_not_enable_cycle_mode(viewer, make_re
 
 
 @pytest.mark.usefixtures("qtbot")
-def test_adopt_existing_empty_points_layer_does_not_crash(viewer, make_real_header_factory):
+def test_adopt_existing_empty_points_layer_does_not_crash(viewer, make_descriptor_factory):
     """
     Contract: adoption path must not crash for empty points layers.
     This exercises _adopt_existing_layers -> _handle_existing_points_layer.
     """
 
     # Add layer BEFORE creating the widget (forces adoption path)
-    header = make_real_header_factory(individuals=("animal1",))
+    descriptor = make_descriptor_factory(individuals=("animal1",))
     md = populate_keypoint_layer_properties(
-        header,
+        descriptor,
         labels=[],
         ids=[],
         likelihood=np.array([], dtype=float),
@@ -138,14 +138,14 @@ def test_adopt_existing_empty_points_layer_does_not_crash(viewer, make_real_head
 
 
 @pytest.mark.usefixtures("qtbot")
-def test_layer_insert_does_not_crash_when_current_property_is_nan(viewer, keypoint_controls, make_real_header_factory):
+def test_layer_insert_does_not_crash_when_current_property_is_nan(viewer, keypoint_controls, make_descriptor_factory):
     """
     Contract: even if a property value is NaN (bad input), widget must not crash.
     It may fall back to direct mode or sanitize the property.
     """
-    header = make_real_header_factory(individuals=("",))
+    descriptor = make_descriptor_factory()
     md = populate_keypoint_layer_properties(
-        header,
+        descriptor,
         labels=["bodypart1"],
         ids=[""],
         likelihood=np.array([1.0], dtype=float),
@@ -170,7 +170,7 @@ def test_layer_insert_does_not_crash_when_current_property_is_nan(viewer, keypoi
 def test_copy_paste_points_to_new_frame_does_not_crash_and_offsets_frame(
     viewer,
     keypoint_controls,
-    make_real_header_factory,
+    make_descriptor_factory,
     qtbot,
 ):
     """
@@ -195,9 +195,9 @@ def test_copy_paste_points_to_new_frame_does_not_crash_and_offsets_frame(
         metadata={"paths": ["frame0.png", "frame1.png"]},
     )
 
-    header = make_real_header_factory(individuals=("",))  # single-animal layout
+    descriptor = make_descriptor_factory()  # single-animal layout
     md = populate_keypoint_layer_properties(
-        header,
+        descriptor,
         labels=["head", "tail"],
         ids=["", ""],
         likelihood=np.array([1.0, 1.0], dtype=float),
@@ -256,7 +256,7 @@ def test_copy_paste_points_to_new_frame_does_not_crash_and_offsets_frame(
 @pytest.mark.usefixtures("qtbot")
 def test_copy_paste_same_frame_does_not_duplicate_existing_keypoints(
     viewer,
-    make_real_header_factory,
+    make_descriptor_factory,
     qtbot,
 ):
     """
@@ -270,9 +270,9 @@ def test_copy_paste_same_frame_does_not_duplicate_existing_keypoints(
         metadata={"paths": ["frame0.png"]},
     )
 
-    header = make_real_header_factory(individuals=("",))
+    descriptor = make_descriptor_factory()
     md = populate_keypoint_layer_properties(
-        header,
+        descriptor,
         labels=["head", "tail"],
         ids=["", ""],
         likelihood=np.array([1.0, 1.0], dtype=float),

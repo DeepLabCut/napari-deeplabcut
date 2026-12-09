@@ -3,14 +3,16 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
-import pandas as pd
 import pytest
 from pydantic import BaseModel, ValidationError
 
 import napari_deeplabcut.core.metadata as metadata_mod
-from napari_deeplabcut.config.models import AnnotationKind, DLCHeaderModel, ImageMetadata, PointsMetadata
+from napari_deeplabcut.config.models import AnnotationKind, ImageMetadata, PointsMetadata
 from napari_deeplabcut.core.errors import AmbiguousSaveError, MissingProvenanceError
+from napari_deeplabcut.core.layer_keypoints import descriptor_from_metadata
 from napari_deeplabcut.core.metadata import build_io_provenance_dict
+
+from ..conftest import make_descriptor
 
 # -----------------------------------------------------------------------------
 # small helpers
@@ -216,14 +218,6 @@ def test_ensure_metadata_models_accepts_dicts_and_models():
 # -----------------------------------------------------------------------------
 
 
-def test_normalize_columns_handles_index_and_multiindex():
-    idx = pd.Index(["a", "b"])
-    mi = pd.MultiIndex.from_tuples([("scorer", "nose"), ("scorer", "tail")])
-
-    assert metadata_mod._normalize_columns(idx) == ["a", "b"]
-    assert metadata_mod._normalize_columns(mi) == [("scorer", "nose"), ("scorer", "tail")]
-
-
 def test_coerce_io_kind_accepts_value_and_name():
     d1 = {"kind": "gt"}
     d2 = {"kind": "MACHINE"}
@@ -268,7 +262,7 @@ def test_parse_points_metadata_drops_controls_and_coerces_kinds(monkeypatch):
     assert captured["payload"]["save_target"]["kind"] == AnnotationKind.MACHINE
 
 
-def test_parse_points_metadata_drop_header_removes_header(monkeypatch):
+def test_parse_points_metadata_drop_descriptor_removes_descriptor(monkeypatch):
     captured = {}
 
     def fake_model_validate(payload):
@@ -278,12 +272,12 @@ def test_parse_points_metadata_drop_header_removes_header(monkeypatch):
     monkeypatch.setattr(metadata_mod.PointsMetadata, "model_validate", fake_model_validate)
 
     parsed = metadata_mod.parse_points_metadata(
-        {"header": {"columns": [("scorer", "nose")]}, "root": "x"},
-        drop_header=True,
+        {"descriptor": make_descriptor(bodyparts=("nose",)), "root": "x"},
+        drop_descriptor=True,
     )
 
     assert isinstance(parsed, PointsMetadata)
-    assert "header" not in captured["payload"]
+    assert "descriptor" not in captured["payload"]
 
 
 def test_parse_points_metadata_falls_back_to_empty_model_on_validation_error(monkeypatch):
@@ -296,14 +290,13 @@ def test_parse_points_metadata_falls_back_to_empty_model_on_validation_error(mon
     assert isinstance(parsed, PointsMetadata)
 
 
-def test_coerce_header_model_none_passthrough():
-    assert metadata_mod.coerce_header_model(None) is None
+def test_descriptor_from_metadata_none_passthrough():
+    assert descriptor_from_metadata({"descriptor": None}) is None
 
 
-def test_coerce_header_model_returns_existing_model():
-    # NOTE: might need to use the header fixture here
-    header = DLCHeaderModel(columns=[("scorer", "nose")])
-    assert metadata_mod.coerce_header_model(header) is header
+def test_descriptor_from_metadata_returns_existing_model():
+    descriptor = make_descriptor(bodyparts=("nose",))
+    assert descriptor_from_metadata({"descriptor": descriptor}) is descriptor
 
 
 # -----------------------------------------------------------------------------
@@ -384,11 +377,11 @@ def test_read_points_meta_returns_validation_error(monkeypatch):
     assert isinstance(result, ValidationError)
 
 
-def test_write_points_meta_merge_missing_preserves_existing_and_restores_header(monkeypatch):
-    header = DLCHeaderModel(columns=[("scorer", "nose")])
-    layer = DummyLayer(metadata={"root": "existing-root", "header": header})
+def test_write_points_meta_merge_missing_preserves_existing_and_restores_descriptor(monkeypatch):
+    descriptor = make_descriptor(bodyparts=("nose",))
+    layer = DummyLayer(metadata={"root": "existing-root", "descriptor": descriptor})
 
-    validated = PointsMetadata(root="existing-root", name="incoming-name", header=header)
+    validated = PointsMetadata(root="existing-root", name="incoming-name", descriptor=descriptor)
 
     def fake_model_validate(payload):
         # root should remain existing because MERGE_MISSING only fills empties
@@ -408,7 +401,7 @@ def test_write_points_meta_merge_missing_preserves_existing_and_restores_header(
     assert isinstance(result, PointsMetadata)
     assert layer.metadata["root"] == "existing-root"
     assert layer.metadata["name"] == "incoming-name"
-    assert "header" in layer.metadata
+    assert layer.metadata["descriptor"] is descriptor
 
 
 def test_write_points_meta_replace_without_validation_writes_raw_mapping():

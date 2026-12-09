@@ -343,7 +343,7 @@ def test_expand_query_features_over_time_accepts_single_frame_single_query_visib
 def test_build_tracking_result_metadata_preserves_existing_metadata_and_adds_tracking_payload():
     source_metadata = {
         "name": "CollectedData_me",
-        "header": {"columns": ["dummy"]},
+        "descriptor": {"dummy": True},
     }
 
     out = build_tracking_result_metadata(
@@ -354,7 +354,7 @@ def test_build_tracking_result_metadata_preserves_existing_metadata_and_adds_tra
     )
 
     assert out["name"] == "CollectedData_me"
-    assert out["header"] == {"columns": ["dummy"]}
+    assert out["descriptor"] == {"dummy": True}
 
     info = out[TRACKING_LAYER_METADATA_KEY]
     assert info == {

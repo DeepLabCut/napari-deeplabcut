@@ -9,9 +9,10 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
-from napari_deeplabcut.config.models import AnnotationKind, DLCHeaderModel, ImageMetadata, IOProvenance, PointsMetadata
+from napari_deeplabcut.config.models import AnnotationKind, ImageMetadata, IOProvenance, PointsMetadata
 from napari_deeplabcut.core.discovery import infer_annotation_kind_for_file
 from napari_deeplabcut.core.errors import AmbiguousSaveError, MissingProvenanceError
+from napari_deeplabcut.core.layer_keypoints import descriptor_from_metadata
 from napari_deeplabcut.core.project_paths import canonicalize_path
 
 logger = logging.getLogger(__name__)
@@ -181,58 +182,16 @@ def ensure_metadata_models(
 # -----------------------------------------------------------------------------
 # Parsing / round-tripping
 # -----------------------------------------------------------------------------
-def _normalize_columns(cols: Any) -> Any:
-    try:
-        import pandas as pd
-
-        if isinstance(cols, pd.MultiIndex):
-            return [tuple(map(str, t)) for t in cols.to_list()]
-        if isinstance(cols, pd.Index):
-            return [str(x) for x in cols.to_list()]
-    except Exception:
-        pass
-    return cols
-
-
-def _coerce_header_to_model(header: Any, *, strict: bool = False) -> DLCHeaderModel | None:
-    """Coerce various runtime header forms into DLCHeaderModel.
-
-    Accepts:
-    - DLCHeaderModel (returned as-is)
-    - dict (validated into DLCHeaderModel)
-    """
-    if header is None:
-        if strict:
-            raise ValueError("Header is None; cannot write to DLCHeaderModel.")
-        return None
-
-    if isinstance(header, DLCHeaderModel):
-        return header
-
-    def _fail(msg: str, exc: Exception | None = None):
-        logger.debug(msg, exc_info=exc is not None)
-        if strict:
-            raise ValueError(msg) from exc
-        return None
-
-    # dict-ish header
-    if isinstance(header, Mapping):
-        try:
-            hd = dict(header)
-            if "columns" in hd:
-                hd["columns"] = _normalize_columns(hd["columns"])
-            return DLCHeaderModel.model_validate(hd)
-        except Exception as e:
-            return _fail("Failed to parse header dict into DLCHeaderModel.", exc=e)
-
-    # cols = getattr(header, "columns", None)
-    # if cols is not None:
-    #     try:
-    #         return DLCHeaderModel(columns=_normalize_columns(cols))
-    #     except Exception as e:
-    #         return _fail("Failed to coerce header with columns into DLCHeaderModel.", exc=e)
-
-    return None
+def _coerce_descriptor(raw: dict[str, Any], *, drop: bool) -> None:
+    """Hold dlccore's descriptor under ``descriptor``, or nothing if dropped or unusable."""
+    if drop:
+        raw.pop("descriptor", None)
+        return
+    descriptor = descriptor_from_metadata(raw)
+    if descriptor is None:
+        raw.pop("descriptor", None)
+    else:
+        raw["descriptor"] = descriptor
 
 
 def _coerce_io_kind(d: dict, key: str = "kind") -> None:
@@ -251,7 +210,7 @@ def _coerce_io_kind(d: dict, key: str = "kind") -> None:
 def parse_points_metadata(
     md: Mapping[str, Any] | PointsMetadata | None,
     *,
-    drop_header: bool = False,
+    drop_descriptor: bool = False,
     drop_controls: bool = True,
     # TODO defaults may need adjusted @C-Achard
 ) -> PointsMetadata:
@@ -260,7 +219,7 @@ def parse_points_metadata(
 
     Robust to runtime objects
     - controls are dropped by default (runtime-only)
-    - header is kept by default (needed for writing + conflict checking)
+    - descriptor is kept by default (needed for writing + conflict checking)
     """
     if md is None:
         return PointsMetadata()
@@ -273,21 +232,7 @@ def parse_points_metadata(
     if drop_controls:
         raw.pop("controls", None)
 
-    # Coerce header unless explicitly dropped
-    if drop_header:
-        raw.pop("header", None)
-    else:
-        hdr = raw.get("header", None)
-        logger.debug("Raw header type=%r", type(hdr))
-        logger.debug("Raw header has columns=%s", hasattr(hdr, "columns"))
-        cols = getattr(hdr, "columns", None)
-        logger.debug("columns type=%r", type(cols))
-        coerced = _coerce_header_to_model(hdr)
-        if coerced is not None:
-            raw["header"] = coerced
-        else:
-            # If a header was present but not usable, remove it so we can still parse.
-            raw.pop("header", None)
+    _coerce_descriptor(raw, drop=drop_descriptor)
 
     io_dict = raw.get("io", None)
     if isinstance(io_dict, dict):
@@ -503,13 +448,13 @@ def _prepare_points_payload(
     md: Mapping[str, Any],
     *,
     drop_controls: bool = True,
-    drop_header: bool = False,
+    drop_descriptor: bool = False,
     migrate_legacy: bool = True,
 ) -> dict[str, Any]:
     """
     Prepare a dict suitable for PointsMetadata.model_validate().
 
-    - coerces header into DLCHeaderModel when possible
+    - coerces the descriptor into dlccore's LabeledDataDescriptor when possible
     - coerces io.kind / save_target.kind into AnnotationKind
     - drops runtime-only fields (controls) by default
     - optionally migrates legacy source_h5 -> io dict
@@ -526,19 +471,7 @@ def _prepare_points_payload(
         if io_dict:
             raw["io"] = io_dict
 
-    # Coerce header into DLCHeaderModel (schema) if present
-    hdr = raw.get("header", None)
-    if hdr is not None:
-        try:
-            if isinstance(hdr, DLCHeaderModel):
-                raw["header"] = hdr
-            elif isinstance(hdr, dict) and "columns" in hdr:
-                raw["header"] = DLCHeaderModel.model_validate(hdr)
-            else:
-                # support MultiIndex / list-of-tuples via validator
-                raw["header"] = DLCHeaderModel(columns=hdr)
-        except Exception:
-            raw.pop("header", None)
+    _coerce_descriptor(raw, drop=drop_descriptor)
 
     io_dict = raw.get("io", None)
     if isinstance(io_dict, dict):
@@ -569,7 +502,7 @@ def read_points_meta(
     *,
     migrate_legacy: bool = True,
     drop_controls: bool = True,
-    drop_header: bool = False,
+    drop_descriptor: bool = False,
 ) -> PointsMetadata | ValidationError:
     """
     Read PointsMetadata from a layer with strict validation.
@@ -582,7 +515,7 @@ def read_points_meta(
     payload = _prepare_points_payload(
         md,
         drop_controls=drop_controls,
-        drop_header=drop_header,
+        drop_descriptor=drop_descriptor,
         migrate_legacy=migrate_legacy,
     )
     try:
@@ -612,8 +545,7 @@ def write_points_meta(
         merge_policy = MergePolicy(merge_policy)
 
     existing = _layer_metadata_dict(layer)
-    # preserve a strong reference to the existing header (runtime object sometimes)
-    existing_header = existing.get("header", None)
+    existing_descriptor = existing.get("descriptor", None)
 
     if isinstance(model, Mapping):
         incoming = dict(model)
@@ -637,9 +569,9 @@ def write_points_meta(
             if _is_empty_value(merged.get(k)):
                 merged[k] = v
 
-    # restore header if it existed but got dropped by incoming dict
-    if existing_header is not None and merged.get("header") is None:
-        merged["header"] = existing_header
+    # restore the descriptor if it existed but got dropped by incoming dict
+    if existing_descriptor is not None and merged.get("descriptor") is None:
+        merged["descriptor"] = existing_descriptor
 
     # legacy migration (optional): if caller writes anything, keep io stable
     if migrate_legacy and not merged.get("io") and merged.get("source_h5"):
@@ -651,7 +583,7 @@ def write_points_meta(
         payload = _prepare_points_payload(
             merged,
             drop_controls=True,
-            drop_header=False,
+            drop_descriptor=False,
             migrate_legacy=migrate_legacy,
         )
         try:
@@ -662,12 +594,9 @@ def write_points_meta(
 
         # Write back validated python dict (exclude_none keeps metadata lean)
         final_dict = validated.model_dump(mode="python", exclude_none=True)
-        hdr = final_dict.get("header", None)
-        if isinstance(hdr, DLCHeaderModel):
-            final_dict["header"] = hdr.to_metadata_payload()
-        # preserve header if pydantic excluded it (or coercion removed it)
-        if existing_header is not None and final_dict.get("header") is None:
-            final_dict["header"] = existing_header
+        # Keep dlccore's descriptor itself, not the dict model_dump makes of it.
+        if validated.descriptor is not None:
+            final_dict["descriptor"] = validated.descriptor
 
         # mutate in place (napari likes stable mapping refs)
         if getattr(layer, "metadata", None) is None or not isinstance(getattr(layer, "metadata", None), dict):
@@ -771,20 +700,3 @@ def migrate_points_layer_metadata(layer: Any) -> PointsMetadata | ValidationErro
     if isinstance(res, ValidationError):
         return res
     return write_points_meta(layer, res, MergePolicy.MERGE_MISSING, migrate_legacy=True)
-
-
-def coerce_header_model(header: Any) -> DLCHeaderModel | None:
-    """
-    Convert any supported header representation to DLCHeaderModel.
-
-    Supported:
-      - DLCHeaderModel
-      - dict-like payload (including {"columns": ...})
-      - pandas.MultiIndex / Index via existing _coerce_header_to_model logic
-    """
-    if header is None:
-        return None
-    if isinstance(header, DLCHeaderModel):
-        return header
-    # fall back to existing coercion path (dict, MultiIndex, etc.)
-    return _coerce_header_to_model(header)

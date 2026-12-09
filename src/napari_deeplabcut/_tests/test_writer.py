@@ -7,12 +7,37 @@ import yaml
 from skimage.io import imread
 
 from napari_deeplabcut import _writer
-from napari_deeplabcut.config.models import AnnotationKind, DLCHeaderModel
+from napari_deeplabcut.config.models import AnnotationKind
 from napari_deeplabcut.core import io
 from napari_deeplabcut.core.dataframes import guarantee_multiindex_rows
 from napari_deeplabcut.core.errors import MissingProvenanceError
 
+from .conftest import make_descriptor
+
 rng = np.random.default_rng(42)
+
+
+def _frame(i: int) -> str:
+    return f"labeled-data/test/img{i:03d}.png"
+
+
+def _descriptor_for_columns(columns: pd.MultiIndex):
+    """The layer descriptor of a DLC table's keypoint columns; single-animal without an individuals level."""
+    individuals = ()
+    if "individuals" in columns.names:
+        individuals = tuple(columns.get_level_values("individuals").unique())
+    return make_descriptor(
+        bodyparts=tuple(columns.get_level_values("bodyparts").unique()),
+        individuals=individuals,
+        scorer=columns.get_level_values("scorer")[0],
+    )
+
+
+def _pairs(descriptor) -> list[tuple[str, str]]:
+    """(id, label) of every keypoint; id is "" without individuals."""
+    from itertools import product
+
+    return list(product(descriptor.individuals or ("",), descriptor.bodyparts))
 
 
 #  Basic tests
@@ -45,15 +70,15 @@ def _fake_metadata_for_df(df, paths):
 
     IMPORTANT: The writer assigns properties row-wise, so we must provide
     per-row arrays (length == n_rows). We cycle through (individual, bodypart)
-    combinations so that all header columns are represented across the dataset.
+    combinations so that all descriptor keypoints are represented across the dataset.
     """
-    from itertools import cycle, islice, product
+    from itertools import cycle, islice
 
-    header = DLCHeaderModel(columns=df.columns)
+    descriptor = _descriptor_for_columns(df.columns)
     n_rows = len(df)
 
-    # Build a cyclic sequence of (id, label) pairs from header
-    pairs = list(product(header.individuals, header.bodyparts))
+    # Build a cyclic sequence of (id, label) pairs from the descriptor
+    pairs = _pairs(descriptor)
     if not pairs:
         # Degenerate case; still produce per-row arrays
         ids = ["" for _ in range(n_rows)]
@@ -71,7 +96,7 @@ def _fake_metadata_for_df(df, paths):
     }
 
     meta = {
-        "header": header,
+        "descriptor": descriptor,
         "paths": paths,
     }
 
@@ -112,7 +137,7 @@ def _add_save_target(metadata: dict, *, root: Path, scorer: str) -> None:
 
 def test_form_df_multi_animal(fake_keypoints):
     n = len(fake_keypoints)
-    metadata = _fake_metadata_for_df(fake_keypoints, [f"img{i}.png" for i in range(n)])
+    metadata = _fake_metadata_for_df(fake_keypoints, [_frame(i) for i in range(n)])
 
     # inds + (x,y)
     data = np.column_stack([np.arange(n), rng.random(n), rng.random(n)])
@@ -133,21 +158,9 @@ def test_form_df_multi_animal(fake_keypoints):
 def test_form_df_single_animal(fake_keypoints):
     """Drop the individuals level and check that form_df handles it."""
     df_single = fake_keypoints.xs("animal_0", axis=1, level="individuals")
-    scorer_values = df_single.columns.get_level_values("scorer").unique()
-    bodyparts_values = df_single.columns.get_level_values("bodyparts").unique()
-    coords_values = df_single.columns.get_level_values("coords").unique()
-    df_single.columns = pd.MultiIndex.from_product(
-        [
-            [scorer_values[0]],  # scorer
-            [""],  # empty individuals level
-            bodyparts_values,  # bodyparts
-            coords_values,  # coords
-        ],
-        names=["scorer", "individuals", "bodyparts", "coords"],
-    )
 
     n = len(df_single)
-    metadata = _fake_metadata_for_df(df_single, [f"img{i}.png" for i in range(n)])
+    metadata = _fake_metadata_for_df(df_single, [_frame(i) for i in range(n)])
 
     # inds + (x,y)
     points = np.column_stack([np.arange(n), rng.random(n), rng.random(n)])
@@ -156,11 +169,8 @@ def test_form_df_single_animal(fake_keypoints):
     assert isinstance(out, pd.DataFrame)
     assert len(out) == n
 
-    if "individuals" in out.columns.names:
-        assert all(val == "" for val in out.columns.get_level_values("individuals"))
-    else:
-        # level actually dropped — also OK
-        assert "individuals" not in out.columns.names
+    # Single-animal tables have no individuals level.
+    assert out.columns.names == ["scorer", "bodyparts", "coords"]
 
 
 #  Write_hdf — machine-prediction merge branch
@@ -172,13 +182,13 @@ def test_write_hdf_basic(tmp_path, fake_keypoints):
     root.mkdir()
 
     fake_keypoints.to_hdf(root / "data.h5", key="data")
-    header = DLCHeaderModel(columns=fake_keypoints.columns)
+    descriptor = _descriptor_for_columns(fake_keypoints.columns)
 
     # Build per-row properties (length == n_rows)
     n_rows = len(fake_keypoints)
-    from itertools import cycle, islice, product
+    from itertools import cycle, islice
 
-    pairs = list(product(header.individuals, header.bodyparts))
+    pairs = _pairs(descriptor)
     sel = list(islice(cycle(pairs), n_rows))
     per_row_ids = [p[0] for p in sel]
     per_row_labels = [p[1] for p in sel]
@@ -191,8 +201,8 @@ def test_write_hdf_basic(tmp_path, fake_keypoints):
             "likelihood": [1.0] * n_rows,
         },
         "metadata": {
-            "header": header,
-            "paths": [f"img{i}.png" for i in range(n_rows)],
+            "descriptor": descriptor,
+            "paths": [_frame(i) for i in range(n_rows)],
             "root": str(root),
         },
     }
@@ -231,12 +241,12 @@ def test_write_hdf_promotion_merges_into_existing_gt(tmp_path, fake_keypoints, m
     root = tmp_path / "proj"
     root.mkdir()
 
-    header = DLCHeaderModel(columns=fake_keypoints.columns)
+    descriptor = _descriptor_for_columns(fake_keypoints.columns)
 
     n_rows = len(fake_keypoints)
-    from itertools import cycle, islice, product
+    from itertools import cycle, islice
 
-    pairs = list(product(header.individuals, header.bodyparts))
+    pairs = _pairs(descriptor)
     sel = list(islice(cycle(pairs), n_rows))
     per_row_ids = [p[0] for p in sel]
     per_row_labels = [p[1] for p in sel]
@@ -249,8 +259,8 @@ def test_write_hdf_promotion_merges_into_existing_gt(tmp_path, fake_keypoints, m
             "likelihood": [1.0] * n_rows,
         },
         "metadata": {
-            "header": header,
-            "paths": [f"img{i}.png" for i in range(n_rows)],
+            "descriptor": descriptor,
+            "paths": [_frame(i) for i in range(n_rows)],
             "root": str(root),
         },
     }
@@ -266,7 +276,7 @@ def test_write_hdf_promotion_merges_into_existing_gt(tmp_path, fake_keypoints, m
     gt = fake_keypoints.copy()
 
     # Use the same "paths" convention as the writer uses when forming df_new
-    gt.index = [f"img{i}.png" for i in range(len(gt))]
+    gt.index = [_frame(i) for i in range(len(gt))]
 
     # Convert to MultiIndex of path components (matches refactored indexing model)
     guarantee_multiindex_rows(gt)
@@ -305,12 +315,12 @@ def test_write_hdf_machine_source_without_save_target_aborts(tmp_path, fake_keyp
     root = tmp_path / "proj"
     root.mkdir()
 
-    header = DLCHeaderModel(columns=fake_keypoints.columns)
+    descriptor = _descriptor_for_columns(fake_keypoints.columns)
     n_rows = len(fake_keypoints)
 
-    from itertools import cycle, islice, product
+    from itertools import cycle, islice
 
-    pairs = list(product(header.individuals, header.bodyparts))
+    pairs = _pairs(descriptor)
     sel = list(islice(cycle(pairs), n_rows))
     per_row_ids = [p[0] for p in sel]
     per_row_labels = [p[1] for p in sel]
@@ -323,8 +333,8 @@ def test_write_hdf_machine_source_without_save_target_aborts(tmp_path, fake_keyp
             "likelihood": [1.0] * n_rows,
         },
         "metadata": {
-            "header": header,
-            "paths": [f"img{i}.png" for i in range(n_rows)],
+            "descriptor": descriptor,
+            "paths": [_frame(i) for i in range(n_rows)],
             "root": str(root),
         },
     }
@@ -347,12 +357,12 @@ def test_write_hdf_promotion_creates_gt_when_missing(tmp_path, fake_keypoints, m
     root = tmp_path / "proj"
     root.mkdir()
 
-    header = DLCHeaderModel(columns=fake_keypoints.columns)
+    descriptor = _descriptor_for_columns(fake_keypoints.columns)
     n_rows = len(fake_keypoints)
 
-    from itertools import cycle, islice, product
+    from itertools import cycle, islice
 
-    pairs = list(product(header.individuals, header.bodyparts))
+    pairs = _pairs(descriptor)
     sel = list(islice(cycle(pairs), n_rows))
     per_row_ids = [p[0] for p in sel]
     per_row_labels = [p[1] for p in sel]
@@ -365,8 +375,8 @@ def test_write_hdf_promotion_creates_gt_when_missing(tmp_path, fake_keypoints, m
             "likelihood": [1.0] * n_rows,
         },
         "metadata": {
-            "header": header,
-            "paths": [f"img{i}.png" for i in range(n_rows)],
+            "descriptor": descriptor,
+            "paths": [_frame(i) for i in range(n_rows)],
             "root": str(root),
         },
     }
@@ -407,14 +417,14 @@ def test_write_hdf_gt_merge_persists_deleted_keypoint(tmp_path):
         names=["scorer", "bodyparts", "coords"],
     )
 
-    header = DLCHeaderModel(columns=cols)
+    descriptor = _descriptor_for_columns(cols)
 
     gt_path = root / "CollectedData_me.h5"
 
     # Existing GT has both nose and tail.
     df_gt = pd.DataFrame(
         [[10.0, 20.0, 30.0, 40.0]],
-        index=["img000.png"],
+        index=[_frame(0)],
         columns=cols,
     )
     guarantee_multiindex_rows(df_gt)
@@ -430,8 +440,8 @@ def test_write_hdf_gt_merge_persists_deleted_keypoint(tmp_path):
             "likelihood": [1.0],
         },
         "metadata": {
-            "header": header,
-            "paths": ["img000.png"],
+            "descriptor": descriptor,
+            "paths": [_frame(0)],
             "root": str(root),
         },
     }
@@ -458,7 +468,7 @@ def test_write_hdf_gt_merge_persists_deleted_keypoint(tmp_path):
 
     out = pd.read_hdf(gt_path, key="df_with_missing")
 
-    row = ("img000.png",)
+    row = ("labeled-data", "test", "img000.png")
 
     # Deleted nose should be persisted as NaN.
     assert pd.isna(out.loc[row, ("me", "nose", "x")])

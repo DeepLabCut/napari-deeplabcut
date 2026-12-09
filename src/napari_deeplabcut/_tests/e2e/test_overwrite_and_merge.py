@@ -5,8 +5,9 @@ import pandas as pd
 import pytest
 from napari.layers import Image, Points
 
-from napari_deeplabcut.config.models import AnnotationKind, DLCHeaderModel
+from napari_deeplabcut.config.models import AnnotationKind
 from napari_deeplabcut.core.io import _read_hdf_any_key
+from napari_deeplabcut.core.layer_keypoints import descriptor_from_metadata
 from napari_deeplabcut.core.layers import is_machine_layer
 
 from .utils import (
@@ -185,22 +186,8 @@ def test_no_overwrite_warning_when_only_filling_nans(viewer, keypoint_controls, 
     logger.debug("label[:10]: %s", points.properties.get("label", [])[:10])
     logger.debug("id[:10]: %s", points.properties.get("id", [])[:10])
 
-    hdr = points.metadata.get("header")
-    logger.debug("header type: %s", type(hdr))
-    if hdr is not None:
-        if isinstance(hdr, DLCHeaderModel):
-            header_model = hdr
-        elif isinstance(hdr, dict):
-            header_model = DLCHeaderModel.model_validate(hdr)
-        else:
-            header_model = DLCHeaderModel(columns=hdr)
-
-    # Prefer portable inspection: tuple columns (pandas optional)
-    logger.debug("header ncols=%s", len(header_model.columns))
-    logger.debug("header scorer=%s", header_model.scorer)
-    logger.debug("header individuals=%s", header_model.individuals)
-    logger.debug("header bodyparts=%s", header_model.bodyparts)
-    logger.debug("header coords=%s", header_model.coords)
+    descriptor = descriptor_from_metadata(points.metadata)
+    logger.debug("descriptor: %s", descriptor)
 
     logger.info("points.data[:5] = %s", points.data[:5])
     logger.info("any NaNs in points.data = %s", np.isnan(points.data).any())
@@ -752,7 +739,7 @@ def test_opening_a_folder_does_not_take_bodyparts_from_config(
     tmp_path,
     overwrite_confirm,
 ) -> None:
-    """Opening a folder reads the header from the h5, never from the nearby config.
+    """Opening a folder reads the keypoints from the h5, never from the nearby config.
 
     `read_hdf_single` consults the nearest config for the colormap only. Widening that to
     bodyparts would make every folder open silently drop annotations the config no longer
@@ -775,9 +762,8 @@ def test_opening_a_folder_does_not_take_bodyparts_from_config(
     qtbot.waitUntil(lambda: any(isinstance(ly, Points) for ly in viewer.layers), timeout=10_000)
 
     layer = _get_points_layer_with_data(viewer)
-    hdr = layer.metadata.get("header")
-    hdr = hdr if isinstance(hdr, DLCHeaderModel) else DLCHeaderModel.model_validate(hdr)
-    assert "bodypart2" in hdr.bodyparts, "Header was taken from config.yaml instead of the annotation file"
+    descriptor = descriptor_from_metadata(layer.metadata)
+    assert "bodypart2" in descriptor.bodyparts, "Keypoints were taken from config.yaml instead of the annotation file"
 
     viewer.layers.selection.select_only(layer)
     keypoint_controls._save_layers_dialog(selected=True)
@@ -790,7 +776,7 @@ def test_opening_a_folder_does_not_take_bodyparts_from_config(
 
 
 @pytest.mark.usefixtures("qtbot")
-def test_opening_a_second_folder_does_not_change_the_first_layers_header(
+def test_opening_a_second_folder_does_not_change_the_first_layers_descriptor(
     viewer,
     keypoint_controls,
     qtbot,
@@ -831,8 +817,7 @@ def test_opening_a_second_folder_does_not_change_the_first_layers_header(
     qtbot.waitUntil(lambda: any(isinstance(ly, Image) for ly in viewer.layers), timeout=10_000)
     qtbot.wait(300)
 
-    hdr = layer.metadata.get("header")
-    hdr = hdr if isinstance(hdr, DLCHeaderModel) else DLCHeaderModel.model_validate(hdr)
-    assert "bodypart2" in hdr.bodyparts, (
+    descriptor = descriptor_from_metadata(layer.metadata)
+    assert "bodypart2" in descriptor.bodyparts, (
         "Opening another folder reduced the keypoints of a layer belonging to the first one"
     )

@@ -290,7 +290,7 @@ def test_manager_on_insert_points_sets_up_points_and_refreshes_ui(
     manager = LayerLifecycleManager(viewer=viewer)
     rec = connect_signal_recorders(manager)
 
-    monkeypatch.setattr(manager, "validate_header", lambda layer: True)
+    monkeypatch.setattr(manager, "validate_descriptor", lambda layer: True)
 
     remap_calls = []
     manager._remap_frame_indices = lambda layer: remap_calls.append(layer)
@@ -354,7 +354,7 @@ def test_manager_adopt_existing_layers_skips_already_managed_points(
     manager = LayerLifecycleManager(viewer=viewer)
     rec = connect_signal_recorders(manager)
 
-    monkeypatch.setattr(manager, "validate_header", lambda layer: True)
+    monkeypatch.setattr(manager, "validate_descriptor", lambda layer: True)
 
     remap_calls = []
     manager._remap_frame_indices = lambda layer: remap_calls.append(layer)
@@ -540,7 +540,7 @@ def test_setup_points_layer_applies_display_settings(
     viewer = DummyViewer([pts])
     manager = LayerLifecycleManager(viewer=viewer)
 
-    monkeypatch.setattr(manager, "validate_header", lambda layer: True)
+    monkeypatch.setattr(manager, "validate_descriptor", lambda layer: True)
 
     applied = []
 
@@ -624,7 +624,7 @@ def test_setup_points_layer_styles_machine_labels_using_config(
     viewer = DummyViewer([pts])
     manager = LayerLifecycleManager(viewer=viewer)
 
-    monkeypatch.setattr(manager, "validate_header", lambda layer: True)
+    monkeypatch.setattr(manager, "validate_descriptor", lambda layer: True)
 
     manager._setup_points_layer(pts, allow_merge=False)
 
@@ -1150,7 +1150,7 @@ def test_wire_points_layer_refuses_paths_from_another_dataset(monkeypatch, fake_
         paths=["labeled-data/videoB/img000.png"],
         root="C:/project/labeled-data/videoB",
     )
-    monkeypatch.setattr(manager, "validate_header", lambda _layer: True)
+    monkeypatch.setattr(manager, "validate_descriptor", lambda _layer: True)
 
     warned = []
     monkeypatch.setattr(manager, "_report_layer_left_on_previous_dataset", lambda ly: warned.append(ly))
@@ -1169,7 +1169,7 @@ def test_wire_points_layer_records_the_dataset_folder_it_inherits_from(monkeypat
     layer.metadata = {"project": "C:/project"}
 
     manager = _manager_showing(layer, paths=new_paths, root="C:/project/labeled-data/videoA")
-    monkeypatch.setattr(manager, "validate_header", lambda _layer: True)
+    monkeypatch.setattr(manager, "validate_descriptor", lambda _layer: True)
 
     manager._wire_points_layer(layer)
 
@@ -1185,7 +1185,7 @@ def test_wire_points_layer_says_nothing_when_no_image_is_open(monkeypatch, fake_
     )
 
     manager = LayerLifecycleManager(viewer=DummyViewer([layer]))
-    monkeypatch.setattr(manager, "validate_header", lambda _layer: True)
+    monkeypatch.setattr(manager, "validate_descriptor", lambda _layer: True)
 
     warned = []
     monkeypatch.setattr(manager, "_report_layer_left_on_previous_dataset", lambda ly: warned.append(ly))
@@ -1226,7 +1226,7 @@ def test_an_unbound_layer_binds_to_the_dataset_it_adopts(monkeypatch):
 
 
 def _adopt_via_setup_points_layer(manager, layer, monkeypatch):
-    monkeypatch.setattr(manager, "validate_header", lambda ly: True)
+    monkeypatch.setattr(manager, "validate_descriptor", lambda ly: True)
     manager._setup_points_layer(layer, allow_merge=False)
 
 

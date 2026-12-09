@@ -12,12 +12,12 @@ import cv2
 import numpy as np
 import pandas as pd
 import pytest
+from dlccore.io.labeled_data import KeypointDataFields, LabeledDataDescriptor
 from napari.utils.events import Event
 from qtpy.QtCore import QSettings
 from qtpy.QtWidgets import QApplication, QDockWidget
 from skimage.io import imsave
 
-from napari_deeplabcut.config.models import DLCHeaderModel
 from napari_deeplabcut.config.settings import get_auto_open_keypoint_controls, set_auto_open_keypoint_controls
 from napari_deeplabcut.core import io as io
 from napari_deeplabcut.core import keypoints
@@ -126,21 +126,26 @@ def only_deeplabcut_debug_logs():
             logger.setLevel(level)
 
 
-def make_real_header(
+def make_descriptor(
     bodyparts: tuple[str, ...] = ("bodypart1", "bodypart2"),
-    individuals: tuple[str, ...] = ("",),
+    individuals: tuple[str, ...] = (),
     scorer: str = "S",
-) -> DLCHeaderModel:
-    cols = pd.MultiIndex.from_product(
-        [[scorer], list(individuals), list(bodyparts), ["x", "y"]],
-        names=["scorer", "individuals", "bodyparts", "coords"],
+    unique_bodyparts: tuple[str, ...] = (),
+    with_likelihood: bool = False,
+) -> LabeledDataDescriptor:
+    """A layer descriptor; single-animal when ``individuals`` is empty."""
+    return LabeledDataDescriptor(
+        scorer=scorer,
+        bodyparts=tuple(bodyparts),
+        individuals=tuple(individuals),
+        unique_bodyparts=tuple(unique_bodyparts),
+        data_fields=KeypointDataFields.make_2d(with_likelihood=with_likelihood),
     )
-    return DLCHeaderModel(columns=cols)
 
 
 @pytest.fixture
-def make_real_header_factory() -> Callable[..., DLCHeaderModel]:
-    return make_real_header
+def make_descriptor_factory() -> Callable[..., LabeledDataDescriptor]:
+    return make_descriptor
 
 
 @pytest.fixture
@@ -389,14 +394,11 @@ def multianimal_config_project(tmp_path: Path):
         "dotsize": 8,
         "pcutoff": 0.6,
         "colormap": "viridis",
-        # DLC multi-animal flags/fields expected by napari_deeplabcut.config.models.DLCHeaderModel.from_config
         "multianimalproject": True,
         "individuals": ["animal1", "animal2"],
         "multianimalbodyparts": ["bodypart1", "bodypart2"],
-        # Often present in DLC configs; safe to include even if empty
         "uniquebodyparts": [],
-        # Keep bodyparts too (some parts of the plugin still read it)
-        "bodyparts": ["bodypart1", "bodypart2"],
+        "bodyparts": "MULTI!",
     }
 
     config_path = project / "config.yaml"

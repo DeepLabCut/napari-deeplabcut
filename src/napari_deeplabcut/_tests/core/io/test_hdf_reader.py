@@ -4,6 +4,8 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pytest
+from dlccore.io.labeled_data import LabeledData
 
 from napari_deeplabcut.config.models import AnnotationKind
 from napari_deeplabcut.core.io import read_hdf_single
@@ -19,7 +21,7 @@ def _write_h5_single_animal(
     scorer: str = "John",
     bodyparts=("bp1", "bp2"),
     values=None,  # [bp1x,bp1y,bp2x,bp2y] for one image
-    index=("img000.png",),
+    index=("labeled-data/test/img000.png",),
 ):
     if values is None:
         values = [np.nan, np.nan, np.nan, np.nan]
@@ -99,7 +101,7 @@ def test_read_hdf_single_filters_data_and_properties_consistently(tmp_path: Path
     assert len(meta["properties"]["likelihood"]) == n
 
 
-def test_read_hdf_single_accepts_3level_header_and_inserts_individuals(tmp_path: Path):
+def test_read_hdf_single_accepts_3level_header_with_empty_ids(tmp_path: Path):
     """
     Reader must accept classic 3-level single-animal DLC tables and normalize internally.
     """
@@ -126,3 +128,33 @@ def test_read_hdf_single_metadata_contains_root_and_name(tmp_path: Path):
     assert meta["name"] == "CollectedData_John"
     assert meta["metadata"]["root"] == str(h5.parent)
     assert meta["metadata"]["name"] == "CollectedData_John"
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=ValueError,
+    reason=(
+        "dlccore has no labels model for rows numbered by video frame (pose outputs), so core.io stands them in as "
+        "frames (RowStandIn, layer_labels.stand_in_frame). Delete the numbers case and this marker when this passes."
+    ),
+)
+def test_dlccore_models_frame_number_rows():
+    columns = pd.MultiIndex.from_product(
+        [["John"], ["bp1"], ["x", "y", "likelihood"]], names=["scorer", "bodyparts", "coords"]
+    )
+
+    LabeledData.from_wide_df(pd.DataFrame([[1.0, 2.0, 0.9]], columns=columns))
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=ValueError,
+    reason=(
+        "dlccore has no labels model for rows that are bare image names (legacy files), so core.io stands them in "
+        "as frames (RowStandIn, layer_labels.stand_in_frame). Delete the names case and this marker when this passes."
+    ),
+)
+def test_dlccore_models_image_name_rows():
+    columns = pd.MultiIndex.from_product([["John"], ["bp1"], ["x", "y"]], names=["scorer", "bodyparts", "coords"])
+
+    LabeledData.from_wide_df(pd.DataFrame([[1.0, 2.0]], columns=columns, index=["img000.png"]))

@@ -67,6 +67,7 @@ from .core.config_sync import (
     resolve_config_path_from_layer,
     save_point_size_to_config,
 )
+from .core.layer_keypoints import label_names
 from .core.layer_lifecycle import (
     PlaceholderConfigAction,
     PointsLayerSetupRequest,
@@ -246,7 +247,7 @@ class KeypointControls(ViewerSingletonWidget):
         self._color_scheme_panel = ColorSchemePanel(
             viewer=self.viewer,
             get_color_mode=lambda: self.color_mode,
-            get_header_model=self.layer_manager.get_header_model_from_metadata,
+            get_descriptor=self.layer_manager.get_descriptor_from_metadata,
             parent=self,
         )
         self._color_scheme_display = self.viewer.window.add_dock_widget(
@@ -913,7 +914,7 @@ class KeypointControls(ViewerSingletonWidget):
     )
     def _map_keypoints(self, super_animal: str):
         # NOTE: This implementation makes several assumptions that may need review:
-        # - Assumes points_layer.metadata contains "project" and "header" keys with the expected structure.
+        # - Assumes points_layer.metadata contains "project" and "descriptor" keys with the expected structure.
         # - Assumes _load_superkeypoints and _load_config succeed
         #   and return well-formed data; I/O errors are not handled.
         # - Silently ignores keypoints that have no nearest neighbor in the superkeypoint set (no user feedback).
@@ -933,10 +934,10 @@ class KeypointControls(ViewerSingletonWidget):
         config_path = str(Path(project_path) / "config.yaml")
         cfg = io.load_config(config_path)
         conversion_tables = cfg.get("SuperAnimalConversionTables", {})
-        hdr = self.layer_manager.get_header_model_from_metadata(points_layer.metadata or {})
-        if hdr is None:
+        descriptor = self.layer_manager.get_descriptor_from_metadata(points_layer.metadata or {})
+        if descriptor is None:
             return
-        bdprts_map = map(str, hdr.bodyparts)
+        bdprts_map = map(str, label_names(descriptor))
         conversion_tables[super_animal] = dict(
             zip(
                 bdprts_map,  # Needed to fix an ugly yaml RepresenterError
@@ -998,7 +999,7 @@ class KeypointControls(ViewerSingletonWidget):
             return None
 
         try:
-            res = read_points_meta(active, migrate_legacy=True, drop_controls=True, drop_header=False)
+            res = read_points_meta(active, migrate_legacy=True, drop_controls=True, drop_descriptor=False)
         except Exception:
             return None
 
@@ -1006,7 +1007,7 @@ class KeypointControls(ViewerSingletonWidget):
         if hasattr(res, "errors"):
             return None
 
-        if getattr(res, "header", None) is None:
+        if getattr(res, "descriptor", None) is None:
             return None
 
         return active
@@ -1236,7 +1237,7 @@ class KeypointControls(ViewerSingletonWidget):
         ok, msg = run_extract_current_frame(
             self.viewer,
             self._video_group,
-            validate_points_layer=self.layer_manager.validate_header,
+            validate_points_layer=self.layer_manager.validate_descriptor,
         )
         self.viewer.status = msg
         self._refresh_video_panel_context()
