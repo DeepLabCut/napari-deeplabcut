@@ -9,7 +9,8 @@ from typing import Any
 
 from napari.layers import Points
 
-from ..layers import get_uniform_point_size
+from ..keypoints import build_display_color_cycles
+from ..layers import _get_header_model_from_metadata, get_uniform_point_size
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +36,7 @@ class PointsDisplaySettings:
     # If True, copy/derive size from the source layer.
     copy_size_from_source: bool = False
 
-    # If True, color faces by label or id from the layer's metadata `face_color_cycles`.
+    # If True and faces are not already colored by category, color them by id or label from the header.
     color_faces_from_metadata: bool = False
 
 
@@ -135,9 +136,15 @@ def _safe_set(obj: Any, attr: str, value: Any) -> None:
 
 
 def _color_faces_from_metadata(layer: Points) -> None:
+    if layer.face_color_mode == "cycle":
+        return
+    md = layer.metadata or {}
+    header = _get_header_model_from_metadata(md)
+    if header is None:
+        return
     ids = layer.features["id"] if "id" in layer.features else ()
     prop = "id" if len(ids) and ids.iloc[0] else "label"
-    cycle = ((layer.metadata or {}).get("face_color_cycles") or {}).get(prop)
+    cycle = build_display_color_cycles(header, md.get("config_colormap")).get(prop)
     if not cycle or prop not in layer.features:
         return
     try:
