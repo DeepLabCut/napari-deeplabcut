@@ -36,9 +36,9 @@ import cv2
 import dask.array as da
 import numpy as np
 import pandas as pd
-import yaml
 from dask import delayed
 from dask_image.imread import imread
+from dlccore import config as dlccore_config
 from napari.types import LayerData
 from natsort import natsorted
 from pydantic import ValidationError
@@ -100,14 +100,9 @@ LOG_VIDEO_READER_TIMING = False
 # =============================================================================
 
 
-def load_config(config_path: str):
+def load_config(config_path: str | Path) -> dict:
     # NOTE: intentionally minimal; callers own error handling
-    try:
-        with open(config_path) as file:
-            return yaml.safe_load(file)
-    except yaml.YAMLError as e:
-        logger.warning(f"Invalid YAML in config file {config_path}: {e}")
-        raise e
+    return dlccore_config.read_config_as_dict(config_path)
 
 
 # Read config file and create keypoint layer metadata
@@ -136,8 +131,7 @@ def read_config(configname: str) -> list[LayerData]:
 
 def write_config(config_path: str | Path, params: dict[str, Any]) -> None:
     """Write DeepLabCut config.yaml parameters."""
-    with open(str(config_path), "w", encoding="utf-8") as f:
-        yaml.safe_dump(params, f)
+    dlccore_config.write_config(config_path, params)
 
 
 # =============================================================================
