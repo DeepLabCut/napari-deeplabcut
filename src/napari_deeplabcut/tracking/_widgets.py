@@ -38,7 +38,7 @@ from napari_deeplabcut.core.keypoints import KeypointStore
 from napari_deeplabcut.core.layer_lifecycle import get_or_create_layer_manager
 from napari_deeplabcut.core.layer_versioning import mark_layer_presentation_changed
 from napari_deeplabcut.ui.base_widget.singleton_widget import ViewerSingletonWidget
-from napari_deeplabcut.ui.eliding_combo import make_elide_combobox
+from napari_deeplabcut.ui.components.eliding_combo import make_elide_combobox
 from napari_deeplabcut.ui.icons import apply_help_info_icon
 
 from .core.data import (

@@ -2,7 +2,7 @@ from qtpy.QtCore import QEvent, QPoint
 from qtpy.QtGui import QHelpEvent
 from qtpy.QtWidgets import QApplication, QComboBox
 
-from napari_deeplabcut.ui.eliding_combo import _ElidingComboPainter, make_elide_combobox
+from napari_deeplabcut.ui.components.eliding_combo import _ElidingComboPainter, make_elide_combobox
 
 LONG = r"C:\Users\someone\Videos\experiments\2026-12-01_mouse_reaching_session_04_camera_left.mp4"
 
