@@ -57,7 +57,11 @@ dev = [
   "tox",
 ]
 tracking = [
+  "einops",
+  "huggingface-hub",
+  "safetensors",
   "torch",
+  "torchvision",
 ]
 [project.urls]
 "Bug Tracker" = "https://github.com/DeepLabCut/napari-deeplabcut/issues"
