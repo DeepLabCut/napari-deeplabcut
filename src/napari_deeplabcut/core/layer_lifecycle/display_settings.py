@@ -32,9 +32,6 @@ class PointsDisplaySettings:
     border_width: float | None = None
     border_color: Any | None = None
 
-    # If True, copy face_color and face_color_mode from the source layer.
-    copy_face_colors_from_source: bool = False
-
     # If True, copy/derive size from the source layer.
     copy_size_from_source: bool = False
 
@@ -44,7 +41,6 @@ TRACKING_RESULT_POINTS_DISPLAY = PointsDisplaySettings(
     opacity=0.85,
     border_width=0.15,
     border_color="green",
-    copy_face_colors_from_source=True,
     copy_size_from_source=True,
 )
 
@@ -94,9 +90,6 @@ def apply_points_display_settings(
 
     if settings.copy_size_from_source and source is not None:
         _copy_point_size(layer, source)
-
-    if settings.copy_face_colors_from_source and source is not None:
-        _copy_face_colors(layer, source)
 
     if settings.border_width is not None:
         _safe_set(layer, "border_width", settings.border_width)
@@ -150,18 +143,6 @@ def _copy_point_size(layer: Points, source: Points) -> None:
     except Exception:
         logger.debug(
             "Failed to copy point size from source layer %r",
-            getattr(source, "name", source),
-            exc_info=True,
-        )
-
-
-def _copy_face_colors(layer: Points, source: Points) -> None:
-    try:
-        layer.face_color = deepcopy(source.face_color)
-        layer.face_color_mode = source.face_color_mode
-    except Exception:
-        logger.debug(
-            "Failed to copy face colors from source layer %r",
             getattr(source, "name", source),
             exc_info=True,
         )
