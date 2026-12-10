@@ -667,6 +667,23 @@ class TrackingControls(ViewerSingletonWidget):
             logger.warning("No keypoint layer selected.")
             return
 
+        tracker_cls = AVAILABLE_TRACKERS[self._tracking_method_combo.currentText()]["class"]
+        error = tracker_cls.requirement_error()
+        if error:
+            napari.utils.notifications.show_warning(error)
+            return
+        download = tracker_cls.pending_download()
+        if download:
+            answer = QMessageBox.question(
+                self,
+                f"Download {tracker_cls.name} weights",
+                download,
+                QMessageBox.Cancel | QMessageBox.Ok,
+                QMessageBox.Cancel,
+            )
+            if answer != QMessageBox.Ok:
+                return
+
         self._tracking_progress_bar.setFormat("%p%")
 
         if backward_tracking:
