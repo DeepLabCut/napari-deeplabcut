@@ -524,11 +524,8 @@ class ProjectConfigPromptResult:
 
 def load_scorer_from_config(config_path: str | Path) -> str | None:
     """Return the non-empty DLC scorer from a config.yaml, if present."""
-    cfg = io.load_config(str(config_path))
-    scorer = cfg.get("scorer") if isinstance(cfg, dict) else None
-    if isinstance(scorer, str) and scorer.strip():
-        return scorer.strip()
-    return None
+    scorer = io.load_project_config(config_path).scorer.strip()
+    return scorer or None
 
 
 def warn_invalid_config_for_scorer(
@@ -537,6 +534,7 @@ def warn_invalid_config_for_scorer(
     config_path: str | Path,
     reason: str = "missing_scorer",
     auto_found: bool = False,
+    error: str | None = None,
 ) -> None:
     """Explain why a config.yaml cannot be used to resolve a scorer."""
     config_path = str(config_path)
@@ -550,6 +548,8 @@ def warn_invalid_config_for_scorer(
             )
         else:
             text = f"The selected file could not be read as a DeepLabCut config.yaml:\n\n{config_path}"
+        if error:
+            text += f"\n\n{error}"
     else:
         if auto_found:
             text = (
@@ -636,12 +636,13 @@ def prompt_for_project_config_for_save(
     if resolve_scorer:
         try:
             scorer = load_scorer_from_config(filename)
-        except Exception:
+        except Exception as e:
             warn_invalid_config_for_scorer(
                 parent,
                 config_path=filename,
                 reason="unreadable",
                 auto_found=False,
+                error=str(e),
             )
             return ProjectConfigPromptResult(ProjectConfigPromptAction.CANCEL)
 

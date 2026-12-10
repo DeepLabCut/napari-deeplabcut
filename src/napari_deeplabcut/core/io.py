@@ -105,25 +105,29 @@ def load_config(config_path: str | Path) -> dict:
     return dlccore_config.read_config_as_dict(config_path)
 
 
+def load_project_config(config_path: str | Path) -> dlccore_config.ProjectConfig:
+    return dlccore_config.ProjectConfig.from_yaml(config_path)
+
+
 # Read config file and create keypoint layer metadata
 def read_config(configname: str) -> list[LayerData]:
-    config = load_config(configname)
+    config = load_project_config(configname)
     header = DLCHeaderModel.from_config(config)
     layer_props = populate_keypoint_layer_properties(
         header,
-        size=config["dotsize"],
-        pcutoff=config["pcutoff"],
-        colormap=config["colormap"],
+        size=config.dotsize,
+        pcutoff=config.pcutoff,
+        colormap=config.colormap,
         likelihood=np.array([1]),
     )
-    layer_props["name"] = f"CollectedData_{config['scorer']}"
+    layer_props["name"] = f"CollectedData_{config.scorer}"
     layer_props["ndim"] = 3
     layer_props["property_choices"] = layer_props.pop("properties")
     layer_props["metadata"]["project"] = str(Path(configname).parent)
-    layer_props["metadata"]["config_colormap"] = str(config.get("colormap", DEFAULT_SINGLE_ANIMAL_CMAP))
+    layer_props["metadata"]["config_colormap"] = config.colormap
 
-    conversion_tables = config.get("SuperAnimalConversionTables")
-    if conversion_tables is not None:
+    conversion_tables = config.SuperAnimalConversionTables
+    if conversion_tables:
         super_animal, table = conversion_tables.popitem()
         layer_props["metadata"]["tables"] = {super_animal: table}
     return [(None, layer_props, "points")]
@@ -192,8 +196,7 @@ def read_hdf_single(file: Path, *, kind: AnnotationKind | None = None) -> list[L
     # Handle legacy/single-animal column layout by inserting empty "individuals" level.
     # Colormap selection also falls back to config when possible.
     try:
-        cfg = load_config(find_nearest_config(file, max_levels=3))
-        config_colormap = str(cfg.get("colormap", DEFAULT_SINGLE_ANIMAL_CMAP))
+        config_colormap = load_project_config(find_nearest_config(file, max_levels=3)).colormap
     except Exception as e:
         logger.warning("Could not load config for %s; falling back to default colormap. Error: %s", file, e)
         config_colormap = DEFAULT_SINGLE_ANIMAL_CMAP
@@ -392,12 +395,10 @@ def _resolve_multianimalproject_for_write(
     for candidate in candidates:
         try:
             cfg_path = find_nearest_config(candidate, max_levels=3)
-            cfg = load_config(str(cfg_path))
-            if isinstance(cfg, dict) and "multianimalproject" in cfg:
-                logger.debug(
-                    "Resolved multianimalproject=%s from config at %s", cfg.get("multianimalproject"), cfg_path
-                )
-                return bool(cfg.get("multianimalproject", False))
+            cfg = load_project_config(cfg_path)
+            if "multianimalproject" in cfg.model_fields_set:
+                logger.debug("Resolved multianimalproject=%s from config at %s", cfg.multianimalproject, cfg_path)
+                return cfg.multianimalproject
         except Exception:
             continue
 

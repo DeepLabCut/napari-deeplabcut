@@ -692,3 +692,21 @@ def test_warn_invalid_config_for_scorer_auto_found_unreadable(fake_config_prompt
     assert "found automatically" in text
     assert "could not be read" in text
     assert "/tmp/config.yaml" in text
+
+
+def test_unreadable_config_warning_shows_dlccore_validation_error(tmp_path, fake_config_prompt_qt):
+    fake_messagebox, _ = fake_config_prompt_qt
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text("scorer: me\nbodyparts: [1, 2]\n", encoding="utf-8")
+
+    with pytest.raises(ValueError) as excinfo:
+        load_scorer_from_config(cfg)
+    ui_dialogs.warn_invalid_config_for_scorer(
+        parent=None,
+        config_path=cfg,
+        reason="unreadable",
+        error=str(excinfo.value),
+    )
+
+    _, text = fake_messagebox.warnings[0]
+    assert "valid string" in text

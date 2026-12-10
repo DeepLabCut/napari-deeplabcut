@@ -333,6 +333,7 @@ def test_dlc_header():
 def test_dlc_header_from_config_multi(config_path):
     config = load_config(config_path)
     config["multianimalproject"] = True
+    config["bodyparts"] = "MULTI!"
     config["individuals"] = ["animal"]
     config["multianimalbodyparts"] = list("abc")
     config["uniquebodyparts"] = list("de")

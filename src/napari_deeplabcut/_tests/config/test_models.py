@@ -68,42 +68,25 @@ def test_header_level_names_are_normalized_to_strings() -> None:
     assert_categorical_header_invariant(header)
 
 
-def test_single_animal_config_preserves_categorical_identity_values() -> None:
-    """Protect label coloring for numeric bodyparts in single-animal configs."""
-    header = DLCHeaderModel.from_config(
-        {
-            "multianimalproject": False,
-            "scorer": 123,
-            "bodyparts": [1, "tail", 3.5],
-        }
-    )
-
-    assert header.scorer == "123"
-    assert header.individuals == [""]
-    assert header.bodyparts == ["1", "tail", "3.5"]
-    assert header.coords == ["x", "y"]
-
-    assert_categorical_header_invariant(header)
-
-
-def test_multi_animal_config_preserves_categorical_identity_values() -> None:
-    """Protect id and label coloring for numeric multi-animal config values."""
-    header = DLCHeaderModel.from_config(
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"multianimalproject": False, "scorer": 123, "bodyparts": [1, "tail", 3.5]},
         {
             "multianimalproject": True,
             "scorer": 123,
+            "bodyparts": "MULTI!",
             "individuals": [1, 2],
             "multianimalbodyparts": [10, "tail"],
             "uniquebodyparts": [99],
-        }
-    )
-
-    assert header.scorer == "123"
-    assert header.individuals == ["1", "2", "single"]
-    assert header.bodyparts == ["10", "tail", "99"]
-    assert header.coords == ["x", "y"]
-
-    assert_categorical_header_invariant(header)
+        },
+    ],
+    ids=["single_animal", "multi_animal"],
+)
+def test_config_with_numeric_names_is_refused(config: dict) -> None:
+    """DeepLabCut's config schema, through dlccore, refuses names that are not text."""
+    with pytest.raises(ValueError, match="valid string"):
+        DLCHeaderModel.from_config(config)
 
 
 @pytest.mark.parametrize(

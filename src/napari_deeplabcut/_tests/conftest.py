@@ -395,8 +395,7 @@ def multianimal_config_project(tmp_path: Path):
         "multianimalbodyparts": ["bodypart1", "bodypart2"],
         # Often present in DLC configs; safe to include even if empty
         "uniquebodyparts": [],
-        # Keep bodyparts too (some parts of the plugin still read it)
-        "bodyparts": ["bodypart1", "bodypart2"],
+        "bodyparts": "MULTI!",
     }
 
     config_path = project / "config.yaml"

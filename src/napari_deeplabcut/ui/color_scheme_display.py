@@ -310,8 +310,7 @@ class ColorSchemeResolver:
 
         hdr: DLCHeaderModel | None = None
         try:
-            cfg = io.load_config(str(config_path))
-            hdr = DLCHeaderModel.from_config(cfg)
+            hdr = DLCHeaderModel.from_config(io.load_project_config(config_path))
         except Exception:
             logger.debug("Failed to load DLC header from config %s", config_path, exc_info=True)
             hdr = None

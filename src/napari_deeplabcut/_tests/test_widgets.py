@@ -532,7 +532,7 @@ def test_read_config_injects_tables_metadata(tmp_path):
         "scorer": "Tester",
         "date": "2026-03-27",
         "multianimalproject": False,
-        "identity": "",
+        "identity": None,
         "project_path": str(tmp_path),
         "bodyparts": ["bp1", "bp2"],
         "skeleton": [],
