@@ -21,6 +21,7 @@ EXPECTED_SUBPACKAGES = (
     "core.layer_manager",
     "e2e",
     "tracking",
+    "tracking.models",
     "tracking.ui",
     "ui",
     "utils",
