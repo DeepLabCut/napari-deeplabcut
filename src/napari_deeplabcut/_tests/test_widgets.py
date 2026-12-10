@@ -19,8 +19,9 @@ from napari_deeplabcut.core import io, keypoints
 from napari_deeplabcut.core.io import populate_keypoint_layer_properties
 from napari_deeplabcut.napari_compat import unwrap
 from napari_deeplabcut.ui.color_scheme_display import ColorSchemeDisplay
+from napari_deeplabcut.ui.components.labels import LabelPair
 from napari_deeplabcut.ui.dialogs import ShortcutRow
-from napari_deeplabcut.ui.labels_and_dropdown import KeypointsDropdownMenu, LabelPair
+from napari_deeplabcut.ui.keypoints_dropdown import KeypointsDropdownMenu
 from napari_deeplabcut.ui.plots.trajectory import TrajectoryMatplotlibCanvas
 
 from .conftest import force_show

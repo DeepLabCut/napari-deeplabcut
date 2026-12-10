@@ -128,7 +128,7 @@ def test_apply_points_layer_ui_tweaks_real_dropdown(qtbot):
     import matplotlib.pyplot as plt
     from qtpy.QtWidgets import QCheckBox, QFormLayout, QLabel, QLineEdit, QWidget
 
-    from napari_deeplabcut.ui.labels_and_dropdown import DropdownMenu
+    from napari_deeplabcut.ui.components.dropdown import DropdownMenu
 
     class FaceColorControl:
         def __init__(self):
