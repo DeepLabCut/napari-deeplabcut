@@ -67,7 +67,7 @@ class _FakeOnlinePredictor:
         self.seen = self.seen + self.step if self.windows[1:] else video_chunk.shape[1]
         k = self.queries.shape[1]
         frames = torch.arange(self.seen, dtype=torch.float32)[None, :, None, None].expand(1, self.seen, k, 2)
-        return frames.clone(), torch.ones(1, self.seen, k, dtype=torch.bool)
+        return frames.clone(), torch.ones(1, self.seen, k, dtype=torch.bool)  # (B, T, K), as the real predictor
 
 
 @pytest.mark.parametrize("n_frames", [5, 16, 37])
@@ -84,6 +84,7 @@ def test_cotracker3_online_tracks_every_frame_window_by_window(n_frames):
     out = model.run(inputs, lambda done, total: progress.append((done, total)), lambda: False)
 
     assert out.keypoints.shape == (n_frames, 2, 2)
+    assert out.keypoint_features["visibility"].shape == (n_frames, 2)
     assert np.array_equal(out.keypoints[:, 0, 0], np.arange(n_frames))
     assert set(model.model.windows) == {16}
     assert progress[-1] == (n_frames, n_frames)

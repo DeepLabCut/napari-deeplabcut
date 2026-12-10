@@ -156,16 +156,10 @@ def _raw_outputs(pred_tracks, pred_visibility) -> RawModelOutputs:
     tracks = pred_tracks.detach().cpu().numpy()
     visibility = pred_visibility.detach().cpu().numpy()
 
-    # Normalize shapes:
-    # expected from model: (1, T, K, 2) and (1, T, K, 1) or similar
+    # Normalize shapes: tracks (1, T, K, 2) -> (T, K, 2); visibility (1, T, K) or (1, T, K, 1) -> (T, K)
     if tracks.ndim == 4 and tracks.shape[0] == 1:
-        tracks = tracks[0]  # -> (T, K, 2)
-
-    if visibility.ndim == 4 and visibility.shape[0] == 1:
-        visibility = visibility[0]  # -> (T, K, 1)
-
-    if visibility.ndim == 3 and visibility.shape[-1] == 1:
-        visibility = visibility[..., 0]  # -> (T, K)
+        tracks = tracks[0]
+    visibility = visibility.reshape(tracks.shape[:2])
 
     return RawModelOutputs(
         keypoints=tracks,
