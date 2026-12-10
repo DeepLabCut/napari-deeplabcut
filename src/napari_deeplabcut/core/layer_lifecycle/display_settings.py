@@ -9,7 +9,8 @@ from typing import Any
 
 from napari.layers import Points
 
-from ..layers import get_uniform_point_size
+from ..keypoints import build_display_color_cycles
+from ..layers import _get_header_model_from_metadata, get_uniform_point_size
 
 logger = logging.getLogger(__name__)
 
@@ -32,11 +33,11 @@ class PointsDisplaySettings:
     border_width: float | None = None
     border_color: Any | None = None
 
-    # If True, copy face_color and face_color_mode from the source layer.
-    copy_face_colors_from_source: bool = False
-
     # If True, copy/derive size from the source layer.
     copy_size_from_source: bool = False
+
+    # If True and faces are not already colored by category, color them by id or label from the header.
+    color_faces_from_metadata: bool = False
 
 
 TRACKING_RESULT_POINTS_DISPLAY = PointsDisplaySettings(
@@ -44,8 +45,8 @@ TRACKING_RESULT_POINTS_DISPLAY = PointsDisplaySettings(
     opacity=0.85,
     border_width=0.15,
     border_color="green",
-    copy_face_colors_from_source=True,
     copy_size_from_source=True,
+    color_faces_from_metadata=True,
 )
 
 MACHINE_LABELS_POINTS_DISPLAY = PointsDisplaySettings(
@@ -95,8 +96,8 @@ def apply_points_display_settings(
     if settings.copy_size_from_source and source is not None:
         _copy_point_size(layer, source)
 
-    if settings.copy_face_colors_from_source and source is not None:
-        _copy_face_colors(layer, source)
+    if settings.color_faces_from_metadata:
+        _color_faces_from_metadata(layer)
 
     if settings.border_width is not None:
         _safe_set(layer, "border_width", settings.border_width)
@@ -134,6 +135,26 @@ def _safe_set(obj: Any, attr: str, value: Any) -> None:
         )
 
 
+def _color_faces_from_metadata(layer: Points) -> None:
+    if layer.face_color_mode == "cycle":
+        return
+    md = layer.metadata or {}
+    header = _get_header_model_from_metadata(md)
+    if header is None:
+        return
+    ids = layer.features["id"] if "id" in layer.features else ()
+    prop = "id" if len(ids) and ids.iloc[0] else "label"
+    cycle = build_display_color_cycles(header, md.get("config_colormap")).get(prop)
+    if not cycle or prop not in layer.features:
+        return
+    try:
+        layer.face_color_cycle = cycle
+        layer.face_color = prop
+        layer.face_color_mode = "cycle"
+    except Exception:
+        logger.debug("Failed to color faces by %r on layer %r", prop, getattr(layer, "name", layer), exc_info=True)
+
+
 def _copy_point_size(layer: Points, source: Points) -> None:
     try:
         layer.size = get_uniform_point_size(source)
@@ -150,18 +171,6 @@ def _copy_point_size(layer: Points, source: Points) -> None:
     except Exception:
         logger.debug(
             "Failed to copy point size from source layer %r",
-            getattr(source, "name", source),
-            exc_info=True,
-        )
-
-
-def _copy_face_colors(layer: Points, source: Points) -> None:
-    try:
-        layer.face_color = deepcopy(source.face_color)
-        layer.face_color_mode = source.face_color_mode
-    except Exception:
-        logger.debug(
-            "Failed to copy face colors from source layer %r",
             getattr(source, "name", source),
             exc_info=True,
         )

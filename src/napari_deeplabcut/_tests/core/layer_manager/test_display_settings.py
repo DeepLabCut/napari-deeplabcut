@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import numpy as np
+import pandas as pd
+import pytest
 from napari.layers import Points
 
+from napari_deeplabcut.core.keypoints import build_display_color_cycles
 from napari_deeplabcut.core.layer_lifecycle.display_settings import (
     MACHINE_LABELS_POINTS_DISPLAY,
     POINTS_DISPLAY_SETTINGS_BY_ROLE,
@@ -12,6 +15,8 @@ from napari_deeplabcut.core.layer_lifecycle.display_settings import (
     PointsDisplaySource,
     apply_points_display_role,
 )
+
+from ...conftest import make_real_header
 
 
 def make_points_layer(name: str = "pts") -> Points:
@@ -99,3 +104,37 @@ def test_apply_tracking_display_role_uses_configured_presentation_and_copies_sou
 
     if TRACKING_RESULT_POINTS_DISPLAY.copy_size_from_source:
         assert np.all(np.asarray(target.size) == 17)
+
+
+@pytest.mark.parametrize(
+    ("individuals", "ids", "prop"),
+    [(("",), ["", ""], "label"), (("mouse1", "mouse2"), ["mouse1", "mouse2"], "id")],
+)
+def test_apply_tracking_display_role_colors_faces_from_header(qtbot, individuals, ids, prop):
+    header = make_real_header(bodyparts=("nose", "tail"), individuals=individuals)
+    layer = Points(
+        np.array([[0, 1, 2], [0, 3, 4]], dtype=float),
+        features=pd.DataFrame({"label": ["nose", "tail"], "id": ids}),
+        metadata={"header": header, "config_colormap": "viridis"},
+    )
+
+    apply_points_display_role(layer, PointsDisplaySource.TRACKING_RESULT)
+
+    cycles = build_display_color_cycles(header, "viridis")
+    expected = np.array([cycles[prop][value] for value in layer.features[prop]])
+    assert np.allclose(layer.face_color, expected)
+
+
+def test_apply_tracking_display_role_keeps_existing_categorical_face_colors(qtbot):
+    layer = Points(
+        np.array([[0, 1, 2], [0, 3, 4]], dtype=float),
+        features=pd.DataFrame({"label": ["nose", "tail"], "id": ["mouse1", "mouse2"]}),
+        metadata={"header": make_real_header(bodyparts=("nose", "tail"), individuals=("mouse1", "mouse2"))},
+        face_color="label",
+        face_color_cycle={"nose": "red", "tail": "blue"},
+    )
+    before = np.array(layer.face_color)
+
+    apply_points_display_role(layer, PointsDisplaySource.TRACKING_RESULT)
+
+    assert np.allclose(layer.face_color, before)

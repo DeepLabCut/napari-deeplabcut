@@ -21,9 +21,9 @@ from qtpy.QtWidgets import (
 import napari_deeplabcut.core.io as io
 from napari_deeplabcut import misc
 from napari_deeplabcut.config.models import DLCHeaderModel
-from napari_deeplabcut.config.settings import DEFAULT_MULTI_ANIMAL_INDIVIDUAL_CMAP, DEFAULT_SINGLE_ANIMAL_CMAP
+from napari_deeplabcut.config.settings import DEFAULT_SINGLE_ANIMAL_CMAP
 from napari_deeplabcut.core import keypoints
-from napari_deeplabcut.core.keypoints import build_color_cycles
+from napari_deeplabcut.core.keypoints import build_display_color_cycles
 from napari_deeplabcut.core.project_paths import infer_dlc_project
 from napari_deeplabcut.ui.labels_and_dropdown import LabelPair
 
@@ -191,18 +191,7 @@ class ColorSchemeResolver:
         if header is None:
             return {}
 
-        config_cmap = self.get_config_colormap(layer)
-
-        bodypart_cycles = build_color_cycles(header, config_cmap) or {}
-        if self.is_multianimal(layer):
-            individual_cycles = build_color_cycles(header, DEFAULT_MULTI_ANIMAL_INDIVIDUAL_CMAP) or {}
-        else:
-            individual_cycles = bodypart_cycles
-
-        return {
-            "label": bodypart_cycles.get("label", {}),
-            "id": individual_cycles.get("id", {}),
-        }
+        return build_display_color_cycles(header, self.get_config_colormap(layer))
 
     # ------------------------------------------------------------------
     # Target layer / color property

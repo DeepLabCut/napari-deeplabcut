@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
+import pandas as pd
 import pytest
 from napari.layers import Points
 
@@ -379,3 +382,74 @@ def test_numeric_keypoint_names_color_categorically(viewer, qtbot, tmp_path):
         f"a numeric feature column is what makes napari pick a continuous colormap"
     )
     assert layer.face_color_mode == "cycle"
+
+
+def test_tracking_result_layer_keeps_source_label_colors(viewer, qtbot, tmp_path):
+
+    from napari_deeplabcut.tracking._widgets import TrackingControls
+
+    _project, _config_path, _labeled_folder, h5_path = _make_minimal_dlc_project(tmp_path)
+    get_existing_keypoint_controls(viewer)
+    viewer.open(str(h5_path), plugin="napari-deeplabcut")
+    qtbot.waitUntil(lambda: any(isinstance(ly, Points) and len(ly.data) for ly in viewer.layers), timeout=5000)
+    source = next(ly for ly in viewer.layers if isinstance(ly, Points))
+
+    tracking = TrackingControls(viewer)
+    qtbot.addWidget(tracking)
+    tracking._keypoint_layer_combo.reset_choices()
+    tracking._keypoint_layer_combo.value = source
+
+    seeds = source.features.iloc[[0, 0]].reset_index(drop=True)
+    seeds["label"] = seeds["label"].astype(object)
+    seeds.loc[1, "label"] = "bodypart2"
+    features = pd.concat([seeds] * 3, ignore_index=True)
+    keypoints = np.array([[frame, 10.0 + i, 20.0] for frame in range(3) for i in range(2)])
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        result = tracking._create_tracking_result_layer(keypoints, features, tracker_name="test", ref_frame_idx=0)
+        qtbot.wait(100)
+
+    expected = _cycles_from_policy(result)["label"]
+    expected_colors = np.array([expected[str(label)] for label in result.features["label"]], dtype=float)
+    assert np.allclose(result.face_color, expected_colors, atol=1e-6)
+    assert not [w for w in caught if "while the data contains" in str(w.message)]
+
+
+@pytest.mark.parametrize(("color_mode", "prop"), [("individual", "id"), ("bodypart", "label")])
+def test_tracking_result_layer_follows_multianimal_color_mode(
+    viewer, qtbot, multianimal_config_project, color_mode, prop
+):
+    from napari_deeplabcut.core import keypoints
+    from napari_deeplabcut.tracking._widgets import TrackingControls
+
+    _, config_path = multianimal_config_project
+    controls = get_existing_keypoint_controls(viewer)
+    viewer.open(str(config_path), plugin="napari-deeplabcut")
+    qtbot.waitUntil(lambda: any(isinstance(ly, Points) for ly in viewer.layers), timeout=5_000)
+    source = next(ly for ly in viewer.layers if isinstance(ly, Points))
+    qtbot.waitUntil(lambda: controls.get_layer_store(source) is not None, timeout=5_000)
+    store = controls.get_layer_store(source)
+
+    seeds = [("bodypart1", "animal1"), ("bodypart2", "animal1"), ("bodypart1", "animal2")]
+    for i, (bodypart, animal) in enumerate(seeds):
+        source.selected_data = set()
+        store.current_keypoint = keypoints.Keypoint(bodypart, animal)
+        source.add(np.array([0.0, 12.0 + i, 34.0], dtype=float))
+    qtbot.waitUntil(lambda: len(source.data) == len(seeds), timeout=2_000)
+    controls.color_mode = color_mode
+    controls._apply_points_coloring_from_metadata(source)
+
+    tracking = TrackingControls(viewer)
+    qtbot.addWidget(tracking)
+    tracking._keypoint_layer_combo.reset_choices()
+    tracking._keypoint_layer_combo.value = source
+
+    features = pd.concat([source.features] * 2, ignore_index=True)
+    data = np.array([[frame, 12.0 + i, 34.0] for frame in range(2) for i in range(len(seeds))])
+    result = tracking._create_tracking_result_layer(data, features, tracker_name="test", ref_frame_idx=0)
+    qtbot.wait(100)
+
+    expected = _cycles_from_policy(result)[prop]
+    expected_colors = np.array([expected[str(value)] for value in result.features[prop]], dtype=float)
+    assert np.allclose(result.face_color, expected_colors, atol=1e-6)

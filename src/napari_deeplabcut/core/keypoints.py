@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from scipy.spatial import cKDTree
 
 from napari_deeplabcut.config.models import DLCHeaderModel
+from napari_deeplabcut.config.settings import DEFAULT_MULTI_ANIMAL_INDIVIDUAL_CMAP, DEFAULT_SINGLE_ANIMAL_CMAP
 from napari_deeplabcut.core.metadata import read_points_meta
 from napari_deeplabcut.misc import CycleEnum, HeaderLike
 from napari_deeplabcut.utils.deprecations import deprecated
@@ -593,3 +594,20 @@ def build_color_cycles(header: HeaderLike, colormap: str | None = "viridis"):
         "label": dict(zip(bodyparts, label_colors, strict=False)),
         "id": dict(zip(individuals, id_colors, strict=False)),
     }
+
+
+def build_display_color_cycles(header: HeaderLike, config_colormap: str | None) -> dict[str, dict]:
+    """
+    Build the label/id color mappings used to display a points layer.
+
+    Bodyparts use the config colormap; individuals of a multi-animal header use
+    DEFAULT_MULTI_ANIMAL_INDIVIDUAL_CMAP.
+    """
+    colormap = config_colormap if isinstance(config_colormap, str) and config_colormap else DEFAULT_SINGLE_ANIMAL_CMAP
+    bodypart_cycles = build_color_cycles(header, colormap)
+    individuals = list(header.individuals)
+    if individuals and str(individuals[0]) != "":
+        individual_cycles = build_color_cycles(header, DEFAULT_MULTI_ANIMAL_INDIVIDUAL_CMAP)
+    else:
+        individual_cycles = bodypart_cycles
+    return {"label": bodypart_cycles["label"], "id": individual_cycles["id"]}
