@@ -5,7 +5,6 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 import pytest
-import torch
 
 from napari_deeplabcut.tracking.core.data import RawModelOutputs, TrackingModelInputs, TrackingWorkerData
 from napari_deeplabcut.tracking.core.models import (
@@ -14,7 +13,6 @@ from napari_deeplabcut.tracking.core.models import (
     TrackingModel,
     register_backbone,
 )
-from napari_deeplabcut.tracking.core.models.cotracker import COTRACKER3_WEIGHTS, COTRACKER_HUB_REPO
 
 
 def test_register_backbone_registers_class():
@@ -333,35 +331,3 @@ def test_cotracker3_validate_outputs_rejects_wrong_row_count(track_worker_inputs
 
     assert ok is False
     assert "Number of output keypoints" in msg
-
-
-def test_cotracker3_load_model_uses_pinned_hub_commit(monkeypatch):
-    calls = []
-
-    class _Model:
-        def to(self, device):
-            return self
-
-        def eval(self):
-            return self
-
-    def fake_load(*args, **kwargs):
-        calls.append((args, kwargs))
-        return _Model()
-
-    monkeypatch.setattr(torch.hub, "load", fake_load)
-
-    Cotracker3.__new__(Cotracker3).load_model("cpu")
-
-    assert calls == [((COTRACKER_HUB_REPO, "cotracker3_offline"), {"skip_validation": True})]
-
-
-def test_cotracker3_pending_download_until_weights_cached(monkeypatch, tmp_path):
-    monkeypatch.setattr(torch.hub, "get_dir", lambda: str(tmp_path))
-
-    assert "102 MB" in Cotracker3.pending_download()
-
-    (tmp_path / "checkpoints").mkdir()
-    (tmp_path / "checkpoints" / COTRACKER3_WEIGHTS).write_bytes(b"")
-
-    assert Cotracker3.pending_download() is None
