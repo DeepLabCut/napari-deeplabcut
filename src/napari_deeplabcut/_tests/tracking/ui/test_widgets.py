@@ -5,7 +5,9 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pandas as pd
 import pytest
-from qtpy.QtCore import Qt
+from qtpy.QtCore import QEvent, QPoint, Qt
+from qtpy.QtGui import QHelpEvent
+from qtpy.QtWidgets import QApplication
 
 from napari_deeplabcut.config.settings import TRACKING_SHORTCUTS_ENABLED
 from napari_deeplabcut.tracking._widgets import TrackingControls
@@ -147,6 +149,21 @@ def test_tracking_controls_initial_state(empty_tracking_env):
     current = tc._tracking_method_combo.currentText()
     info = AVAILABLE_TRACKERS[current]["class"].info_text
     assert tc._model_info_button.toolTip() == info
+
+
+def test_layer_combos_show_full_layer_name_on_hover(tracking_env):
+    viewer, tc, video_layer, _points_layer = tracking_env
+    long_name = r"C:\data\experiments\2026-12-01_mouse_reaching_session_04_camera_left.mp4"
+
+    video_layer.name = long_name
+    tc._video_layer_combo.reset_choices()
+    tc._video_layer_combo.value = video_layer
+
+    combo = tc._video_layer_combo.native
+    QApplication.sendEvent(combo, QHelpEvent(QEvent.ToolTip, QPoint(1, 1), combo.mapToGlobal(QPoint(1, 1))))
+
+    assert combo.toolTip() == long_name
+    assert combo.minimumSizeHint().width() < tc.fontMetrics().horizontalAdvance(long_name)
 
 
 def test_tracking_controls_uses_unwrapped_viewer_for_layer_manager(make_napari_viewer_proxy, qtbot):

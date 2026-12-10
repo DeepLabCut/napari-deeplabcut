@@ -38,6 +38,7 @@ from napari_deeplabcut.core.keypoints import KeypointStore
 from napari_deeplabcut.core.layer_lifecycle import get_or_create_layer_manager
 from napari_deeplabcut.core.layer_versioning import mark_layer_presentation_changed
 from napari_deeplabcut.ui.base_widget.singleton_widget import ViewerSingletonWidget
+from napari_deeplabcut.ui.eliding_combo import make_elide_combobox
 from napari_deeplabcut.ui.icons import apply_help_info_icon
 
 from .core.data import (
@@ -79,6 +80,8 @@ class TrackingControls(ViewerSingletonWidget):
         apply_help_info_icon(self._model_info_button, theme=getattr(self._viewer, "theme", None))
         self._keypoint_layer_combo: ComboBox = create_widget(annotation=Points)
         self._video_layer_combo: ComboBox = create_widget(annotation=Image)
+        make_elide_combobox(self._keypoint_layer_combo.native)
+        make_elide_combobox(self._video_layer_combo.native)
         self._video_layer_combo.changed.connect(self._video_layer_changed)
         ## Frame selection controls
         self._set_ref_button = QPushButton()
