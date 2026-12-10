@@ -1,4 +1,4 @@
-# src/napari_deeplabcut/_tests/tracking/test_models.py
+# src/napari_deeplabcut/_tests/tracking/models/test_base.py
 
 from __future__ import annotations
 

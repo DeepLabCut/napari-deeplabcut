@@ -20,8 +20,6 @@ if TYPE_CHECKING:
 # Automatically populated via the @register_backbone decorator.
 AVAILABLE_TRACKERS: dict[str, dict[str, Any]] = {}
 
-# TODO @C-Achard: consider splitting into base.py (TrackingModel) and putting models in core/models/ or models/
-
 logger = logging.getLogger(__name__)
 
 
@@ -98,32 +96,12 @@ class TrackingModel(ABC):
         raise NotImplementedError
 
 
-# pragma: no cover
-ct3 = "Cotracker 3"
+class PointQueryTracker(TrackingModel):
+    """Base for trackers that return every query on every frame.
 
-
-@register_backbone(ct3)
-class Cotracker3(TrackingModel):
-    name = ct3
-    info_text = (
-        "Cotracker 3 model from Facebook Research.\n"
-        "See https://cotracker3.github.io/ and CoTracker3: "
-        "Simpler and Better Point Tracking by "
-        "Pseudo-Labelling Real Videos by Karaev et al., 2024."
-    )
-
-    def __init__(self, cfg):
-        super().__init__(cfg)
-
-    def load_model(self, device: str):
-        import torch
-
-        model = torch.hub.load(
-            "facebookresearch/co-tracker",
-            "cotracker3_offline",
-        ).to(device)
-        model.eval()
-        return model
+    ``run`` receives ``inputs.video`` (T, H, W, C) and ``inputs.keypoints`` (K, 3) as (t, x, y) pixels,
+    and returns ``keypoints`` (T, K, 2) as (x, y) pixels, plus an optional ``visibility`` feature (T, K).
+    """
 
     def prepare_inputs(self, cfg: "TrackingWorkerData", **kwargs):
         self.cfg = cfg
@@ -134,7 +112,7 @@ class Cotracker3(TrackingModel):
         # IMPORTANT: do NOT mutate worker_inputs in place
         queries = np.asarray(self.cfg.keypoints, dtype=float).copy()
 
-        # CoTracker expects [t, y, x]
+        # napari rows are (t, y, x); subclasses receive (t, x, y)
         queries[:, [1, 2]] = queries[:, [2, 1]]
 
         metadata = {
@@ -145,58 +123,6 @@ class Cotracker3(TrackingModel):
 
         return TrackingModelInputs(video=video, keypoints=queries, metadata=metadata)
 
-    def run(self, inputs: TrackingModelInputs, progress_callback, stop_callback) -> RawModelOutputs:
-        import torch
-
-        if stop_callback():
-            return None
-
-        # inputs.video is (T, H, W, C)
-        video = (
-            torch.from_numpy(inputs.video).to(self.device).float().permute(0, 3, 1, 2)[None]  # -> (1, T, C, H, W)
-        )
-
-        # inputs.keypoints is (K, 3), already converted in prepare_inputs()
-        queries = torch.from_numpy(inputs.keypoints).to(self.device).float()[None]  # -> (1, K, 3)
-
-        total_frames = int(inputs.video.shape[0])
-        # does not support intermediate progress updates,
-        # so we just set to unknown state at the start and 100% at the end.
-        progress_callback(0, 0)
-
-        with torch.inference_mode():
-            pred_tracks, pred_visibility = self.model(
-                video,
-                queries=queries,
-            )
-
-        if pred_tracks is None or pred_visibility is None:
-            raise RuntimeError("CoTracker offline returned no predictions for the provided clip and queries.")
-
-        progress_callback(total_frames, total_frames)
-
-        if stop_callback():
-            return None
-
-        tracks = pred_tracks.detach().cpu().numpy()
-        visibility = pred_visibility.detach().cpu().numpy()
-
-        # Normalize shapes:
-        # expected from model: (1, T, K, 2) and (1, T, K, 1) or similar
-        if tracks.ndim == 4 and tracks.shape[0] == 1:
-            tracks = tracks[0]  # -> (T, K, 2)
-
-        if visibility.ndim == 4 and visibility.shape[0] == 1:
-            visibility = visibility[0]  # -> (T, K, 1)
-
-        if visibility.ndim == 3 and visibility.shape[-1] == 1:
-            visibility = visibility[..., 0]  # -> (T, K)
-
-        return RawModelOutputs(
-            keypoints=tracks,
-            keypoint_features={"visibility": visibility},
-        )
-
     def prepare_outputs(
         self,
         model_outputs: RawModelOutputs,
@@ -204,11 +130,11 @@ class Cotracker3(TrackingModel):
         **kwargs,
     ) -> "TrackingWorkerOutput":
         """
-        Convert CoTracker outputs into canonical plugin format while preserving
+        Convert tracker outputs into canonical plugin format while preserving
         original per-query semantic identity.
 
         Result:
-        - keypoints: (N, 3) = [frame_idx, x, y]
+        - keypoints: (N, 3) = [frame_idx, y, x]
         - keypoint_features: one row per tracked point, aligned with keypoints
         """
         tracks = np.asarray(model_outputs.keypoints, dtype=float)  # expected (T, K, 2)
@@ -245,7 +171,7 @@ class Cotracker3(TrackingModel):
         xy = tracks.reshape(T * K, 2)
         keypoints = np.column_stack((np.repeat(frame_ids, K), xy))
 
-        # Restore plugin convention from [frame, y, x] -> [frame, x, y]
+        # subclasses return (x, y); napari rows are (y, x)
         keypoints[:, [1, 2]] = keypoints[:, [2, 1]]
 
         keypoint_features = expand_query_features_over_time(
@@ -260,25 +186,6 @@ class Cotracker3(TrackingModel):
             keypoint_features=keypoint_features,
         )
 
-    def _process_step(self, window_frames, is_first_step, queries):
-        """
-        Internal helper for chunked processing.
-        """
-        import torch
-
-        video_chunk = (
-            torch.tensor(np.stack(window_frames[-self.model.step * 2 :]), device=self.device)
-            .float()
-            .permute(0, 3, 1, 2)[None]
-        )  # (1, T, 3, H, W)
-        logger.debug(f"Video chunk shape: {video_chunk.shape}, Queries shape: {queries.shape}")
-        return self.model(
-            video_chunk,
-            is_first_step=is_first_step,
-            queries=queries[None],
-            add_support_grid=True,
-        )
-
     def validate_outputs(self, inputs: TrackingModelInputs, outputs: "TrackingWorkerOutput") -> tuple[bool, str]:
         """Validate the outputs."""
         if not isinstance(outputs.keypoints, np.ndarray):
@@ -287,7 +194,7 @@ class Cotracker3(TrackingModel):
             return False, "Outputs keypoints is not a 2D array."
         if not outputs.keypoints.shape[1] == 3:
             return False, "Outputs keypoints does not have 3 columns."
-        # For CoTracker3, outputs contain tracked keypoints for every frame in the
+        # Outputs contain tracked keypoints for every frame in the
         # keypoint_range. If keypoint_range = (T1, T2) and there are K input
         # keypoints, we expect (T2 - T1) * K output rows.
         metadata = getattr(inputs, "metadata", None)
