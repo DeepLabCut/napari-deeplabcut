@@ -150,6 +150,18 @@ def test_tracking_controls_initial_state(empty_tracking_env):
     assert tc._model_info_button.toolTip() == info
 
 
+def test_model_info_button_outlined_only_for_models_with_info_warning(empty_tracking_env):
+    from napari_deeplabcut.tracking.core.models import Cotracker3, Cotracker3Online
+
+    _viewer, tc = empty_tracking_env
+
+    tc._tracking_method_combo.setCurrentText(Cotracker3.name)
+    assert "border" in tc._model_info_button.styleSheet()
+
+    tc._tracking_method_combo.setCurrentText(Cotracker3Online.name)
+    assert tc._model_info_button.styleSheet() == ""
+
+
 def test_model_info_button_shows_clickable_links(empty_tracking_env, monkeypatch):
     from qtpy.QtWidgets import QLabel, QMessageBox
 

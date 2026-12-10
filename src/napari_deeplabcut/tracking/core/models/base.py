@@ -41,6 +41,8 @@ class TrackingModel(ABC):
     # These fields must be set per model
     name: str
     info_text: str
+    # If True, the model info button is outlined in yellow to draw attention to a caveat in `info_text`.
+    info_warning: bool = False
 
     def __init__(self, cfg: "TrackingWorkerData"):
         super().__init__()
