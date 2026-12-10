@@ -1,4 +1,5 @@
 import logging
+import os
 
 import numpy as np
 
@@ -6,6 +7,9 @@ from napari_deeplabcut.tracking.core.data import RawModelOutputs, TrackingModelI
 from napari_deeplabcut.tracking.core.models.base import PointQueryTracker, register_backbone
 
 logger = logging.getLogger(__name__)
+
+COTRACKER_HUB_REPO = "facebookresearch/co-tracker:82e02e8029753ad4ef13cf06be7f4fc5facdda4d"
+COTRACKER3_WEIGHTS = "scaled_offline.pth"
 
 
 # pragma: no cover
@@ -16,21 +20,37 @@ ct3 = "Cotracker 3"
 class Cotracker3(PointQueryTracker):
     name = ct3
     info_text = (
-        "Cotracker 3 model from Facebook Research.\n"
-        "See https://cotracker3.github.io/ and CoTracker3: "
-        "Simpler and Better Point Tracking by "
-        "Pseudo-Labelling Real Videos by Karaev et al., 2024."
+        "Cotracker 3 model from Facebook Research. Downloads 102 MB of weights on first use.<br>"
+        '<a href="https://arxiv.org/abs/2410.11831">CoTracker3: Simpler and Better Point Tracking by '
+        "Pseudo-Labelling Real Videos</a> (Karaev et al., 2024). "
+        '<a href="https://cotracker3.github.io/">Project page</a>.<br>'
+        'Weights: <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a>, '
+        "non-commercial use only."
     )
 
     def __init__(self, cfg):
         super().__init__(cfg)
 
+    @classmethod
+    def pending_download(cls) -> str | None:
+        import torch
+
+        if os.path.isfile(os.path.join(torch.hub.get_dir(), "checkpoints", COTRACKER3_WEIGHTS)):
+            return None
+        return (
+            f"{cls.name} will download 102 MB of weights from Hugging Face "
+            "(facebook/cotracker3) into the torch hub cache.<br><br>"
+            'The weights are licensed <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a>: '
+            "non-commercial use only."
+        )
+
     def load_model(self, device: str):
         import torch
 
         model = torch.hub.load(
-            "facebookresearch/co-tracker",
+            COTRACKER_HUB_REPO,
             "cotracker3_offline",
+            skip_validation=True,
         ).to(device)
         model.eval()
         return model
