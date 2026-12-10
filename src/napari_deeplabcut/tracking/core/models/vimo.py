@@ -99,7 +99,7 @@ class _VimoTracker(PointQueryTracker):
         )
 
 
-vimo_fast = "VimoTracker fast"
+vimo_fast = "VimoTracker [Fast]"
 
 
 @register_backbone(vimo_fast)
@@ -114,7 +114,7 @@ class VimoFast(_VimoTracker):
     )
 
 
-vimo_cosmos = "VimoTracker cosmos"
+vimo_cosmos = "VimoTracker [Cosmos]"
 
 
 @register_backbone(vimo_cosmos)
