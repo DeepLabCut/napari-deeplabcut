@@ -1,9 +1,12 @@
+import importlib.util
+
+import huggingface_hub
 import numpy as np
 import pytest
 import torch
 
 from napari_deeplabcut.tracking.core.models import AVAILABLE_TRACKERS, VimoCosmos, VimoFast
-from napari_deeplabcut.tracking.core.models.vimo import VIMO_HUB_REPO
+from napari_deeplabcut.tracking.core.models.vimo import VIMO_HF_REPO, VIMO_HF_REVISION, VIMO_HUB_REPO
 
 
 class _StaticVimo:
@@ -83,3 +86,47 @@ def test_vimo_cosmos_uses_cuda_with_bf16(monkeypatch):
     monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda *_, **__: True)
 
     assert VimoCosmos.__new__(VimoCosmos).auto_set_device() == "cuda"
+
+
+def test_vimo_requirement_error_names_missing_packages(monkeypatch):
+    find_spec = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: None if name == "einops" else find_spec(name, *a))
+
+    assert "einops" in VimoFast.requirement_error()
+
+
+def test_vimo_fast_has_no_requirement_error_when_installed(monkeypatch):
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: object())
+
+    assert VimoFast.requirement_error() is None
+
+
+def test_vimo_cosmos_requirement_error_without_cuda_bf16(monkeypatch):
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: object())
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+
+    assert "bf16" in VimoCosmos.requirement_error()
+
+
+@pytest.mark.parametrize("cls", [VimoFast, VimoCosmos])
+def test_vimo_pending_download_until_all_weights_cached(cls, monkeypatch):
+    cached = set()
+
+    def from_cache(repo_id, filename, revision=None):
+        assert (repo_id, revision) == (VIMO_HF_REPO, VIMO_HF_REVISION)
+        return f"/cache/{filename}" if filename in cached else None
+
+    monkeypatch.delenv("VIMO_WEIGHTS", raising=False)
+    monkeypatch.setattr(huggingface_hub, "try_to_load_from_cache", from_cache)
+
+    assert cls.download_size in cls.pending_download()
+    cached.update(cls.weight_files[1:])
+    assert cls.pending_download() is not None
+    cached.update(cls.weight_files)
+    assert cls.pending_download() is None
+
+
+def test_vimo_pending_download_skipped_with_local_weights(monkeypatch):
+    monkeypatch.setenv("VIMO_WEIGHTS", "/weights")
+
+    assert VimoFast.pending_download() is None

@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from qtpy.QtCore import Qt
+from qtpy.QtWidgets import QMessageBox
 
 from napari_deeplabcut.config.settings import TRACKING_SHORTCUTS_ENABLED
 from napari_deeplabcut.tracking._widgets import TrackingControls
@@ -263,6 +264,44 @@ def test_invalid_target_does_not_emit_request(tracking_env, qtbot, method_name, 
     getattr(tc, method_name)()
     qtbot.wait(20)
 
+    assert captured == []
+
+
+def _ready_to_track_forward(tracking_env):
+    viewer, tc, _video_layer, points_layer = tracking_env
+    _stub_worker_start(tc)
+    _put_all_points_on_frame(points_layer, 0)
+    _set_current_tracking_frame(tc, viewer, 0)
+    tc._forward_spinbox_absolute.setValue(3)
+    return tc, AVAILABLE_TRACKERS[tc._tracking_method_combo.currentText()]["class"]
+
+
+@pytest.mark.parametrize(("answer", "n_requests"), [(QMessageBox.Ok, 1), (QMessageBox.Cancel, 0)])
+def test_track_asks_before_tracker_download(tracking_env, monkeypatch, answer, n_requests):
+    tc, tracker_cls = _ready_to_track_forward(tracking_env)
+    monkeypatch.setattr(tracker_cls, "pending_download", classmethod(lambda cls: "Downloads weights."))
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question", lambda parent, title, text, *rest: asked.append(text) or answer)
+
+    captured = _capture_tracking_requests(tc)
+    tc.track_forward()
+
+    assert asked == ["Downloads weights."]
+    assert len(captured) == n_requests
+
+
+def test_track_stops_on_tracker_requirement_error(tracking_env, monkeypatch):
+    import napari
+
+    tc, tracker_cls = _ready_to_track_forward(tracking_env)
+    monkeypatch.setattr(tracker_cls, "requirement_error", classmethod(lambda cls: "Needs a GPU."))
+    warnings = []
+    monkeypatch.setattr(napari.utils.notifications, "show_warning", warnings.append)
+
+    captured = _capture_tracking_requests(tc)
+    tc.track_forward()
+
+    assert warnings == ["Needs a GPU."]
     assert captured == []
 
 
