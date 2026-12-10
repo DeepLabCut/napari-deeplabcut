@@ -161,6 +161,15 @@ class TrackingControls(ViewerSingletonWidget):
         else:
             self._model_info_button.setToolTip("")
 
+    def _show_model_info(self):
+        """Show the selected model's info in a message box."""
+        name = self._tracking_method_combo.currentText()
+        tracker_info = AVAILABLE_TRACKERS.get(name, None)
+        if tracker_info is None:
+            return
+        box = QMessageBox(QMessageBox.Information, name, tracker_info["class"].info_text, QMessageBox.Ok, self)
+        box.exec_()
+
     def _set_tooltips(self):
         self._tracking_forward_button.setToolTip(TRACK_FORWARD.get_display())
         self._tracking_forward_end_button.setToolTip(TRACK_FORWARD_END.get_display())
@@ -831,6 +840,7 @@ class TrackingControls(ViewerSingletonWidget):
         _tracking_method_layout.addWidget(self._tracking_method_combo)
         self._tracking_method_combo.currentTextChanged.connect(self._set_model_info_tooltip)
         self._set_model_info_tooltip(self._tracking_method_combo.currentText())
+        self._model_info_button.clicked.connect(self._show_model_info)
         ## Layer selection
         ### Keypoint layer
         self._viewer.layers.events.inserted.connect(self._keypoint_layer_combo.reset_choices)
