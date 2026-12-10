@@ -2,15 +2,8 @@ import logging
 
 import numpy as np
 
-from napari_deeplabcut.tracking.core.data import (
-    RawModelOutputs,
-    TrackingModelInputs,
-    TrackingWorkerData,
-    TrackingWorkerOutput,
-    coerce_features_df,
-    expand_query_features_over_time,
-)
-from napari_deeplabcut.tracking.core.models.base import TrackingModel, register_backbone
+from napari_deeplabcut.tracking.core.data import RawModelOutputs, TrackingModelInputs
+from napari_deeplabcut.tracking.core.models.base import PointQueryTracker, register_backbone
 
 logger = logging.getLogger(__name__)
 
@@ -20,7 +13,7 @@ ct3 = "Cotracker 3"
 
 
 @register_backbone(ct3)
-class Cotracker3(TrackingModel):
+class Cotracker3(PointQueryTracker):
     name = ct3
     info_text = (
         "Cotracker 3 model from Facebook Research.\n"
@@ -41,26 +34,6 @@ class Cotracker3(TrackingModel):
         ).to(device)
         model.eval()
         return model
-
-    def prepare_inputs(self, cfg: "TrackingWorkerData", **kwargs):
-        self.cfg = cfg
-
-        # video is originally (num_frames, H, W, C)
-        video = np.asarray(self.cfg.video)
-
-        # IMPORTANT: do NOT mutate worker_inputs in place
-        queries = np.asarray(self.cfg.keypoints, dtype=float).copy()
-
-        # CoTracker expects [t, y, x]
-        queries[:, [1, 2]] = queries[:, [2, 1]]
-
-        metadata = {
-            "keypoint_range": self.cfg.keypoint_range,
-            "backward_tracking": self.cfg.backward_tracking,
-            "reference_frame_index": self.cfg.reference_frame_index,
-        }
-
-        return TrackingModelInputs(video=video, keypoints=queries, metadata=metadata)
 
     def run(self, inputs: TrackingModelInputs, progress_callback, stop_callback) -> RawModelOutputs:
         import torch
@@ -114,69 +87,6 @@ class Cotracker3(TrackingModel):
             keypoint_features={"visibility": visibility},
         )
 
-    def prepare_outputs(
-        self,
-        model_outputs: RawModelOutputs,
-        worker_inputs: TrackingWorkerData = None,
-        **kwargs,
-    ) -> "TrackingWorkerOutput":
-        """
-        Convert CoTracker outputs into canonical plugin format while preserving
-        original per-query semantic identity.
-
-        Result:
-        - keypoints: (N, 3) = [frame_idx, x, y]
-        - keypoint_features: one row per tracked point, aligned with keypoints
-        """
-        tracks = np.asarray(model_outputs.keypoints, dtype=float)  # expected (T, K, 2)
-
-        if tracks.ndim != 3 or tracks.shape[-1] != 2:
-            raise ValueError(f"Expected tracks with shape (T, K, 2), got {tracks.shape}.")
-
-        visibility = model_outputs.keypoint_features.get("visibility")
-        if visibility is not None:
-            visibility = np.asarray(visibility)
-            if visibility.ndim == 3 and visibility.shape[-1] == 1:
-                visibility = visibility[..., 0]
-
-        T1, T2 = map(int, worker_inputs.keypoint_range)
-        frame_ids = np.arange(T1, T2, dtype=int)
-
-        # IMPORTANT:
-        # When backward_tracking=True, the model saw the time-reversed video slice.
-        # So we must reverse the TIME axis before flattening, not the flattened rows.
-        if worker_inputs.backward_tracking:
-            tracks = tracks[::-1, :, :]
-            if visibility is not None:
-                visibility = visibility[::-1, :]
-
-        T, K, _ = tracks.shape
-        if T != len(frame_ids):
-            raise ValueError(f"Time dimension mismatch. tracks has T={T}, frame_ids has len={len(frame_ids)}.")
-
-        seed_features = coerce_features_df(worker_inputs.keypoint_features)
-        if len(seed_features) != K:
-            raise ValueError(f"Seed feature row count mismatch. Expected K={K}, got {len(seed_features)}.")
-
-        # Flatten frame-major, preserving query order inside each frame
-        xy = tracks.reshape(T * K, 2)
-        keypoints = np.column_stack((np.repeat(frame_ids, K), xy))
-
-        # Restore plugin convention from [frame, y, x] -> [frame, x, y]
-        keypoints[:, [1, 2]] = keypoints[:, [2, 1]]
-
-        keypoint_features = expand_query_features_over_time(
-            seed_features,
-            frame_ids=frame_ids,
-            visibility=visibility,
-            tracker_name=self.name,
-        )
-
-        return TrackingWorkerOutput(
-            keypoints=keypoints,
-            keypoint_features=keypoint_features,
-        )
-
     def _process_step(self, window_frames, is_first_step, queries):
         """
         Internal helper for chunked processing.
@@ -195,37 +105,3 @@ class Cotracker3(TrackingModel):
             queries=queries[None],
             add_support_grid=True,
         )
-
-    def validate_outputs(self, inputs: TrackingModelInputs, outputs: "TrackingWorkerOutput") -> tuple[bool, str]:
-        """Validate the outputs."""
-        if not isinstance(outputs.keypoints, np.ndarray):
-            return False, "Outputs keypoints is not a numpy array."
-        if not outputs.keypoints.ndim == 2:
-            return False, "Outputs keypoints is not a 2D array."
-        if not outputs.keypoints.shape[1] == 3:
-            return False, "Outputs keypoints does not have 3 columns."
-        # For CoTracker3, outputs contain tracked keypoints for every frame in the
-        # keypoint_range. If keypoint_range = (T1, T2) and there are K input
-        # keypoints, we expect (T2 - T1) * K output rows.
-        metadata = getattr(inputs, "metadata", None)
-        if metadata is None or "keypoint_range" not in metadata:
-            return False, "Missing keypoint_range metadata required for validation."
-        keypoint_range = metadata["keypoint_range"]
-        if not isinstance(keypoint_range, (tuple, list)) or len(keypoint_range) != 2:
-            return False, "Invalid keypoint_range metadata; expected (T1, T2)."
-        T1, T2 = keypoint_range
-        try:
-            T1_int = int(T1)
-            T2_int = int(T2)
-        except (TypeError, ValueError):
-            return False, "keypoint_range values must be integers."
-        if T2_int <= T1_int:
-            return False, "keypoint_range must satisfy T2 > T1."
-        K = inputs.keypoints.shape[0]
-        expected_n_keypoints = (T2_int - T1_int) * K
-        if outputs.keypoints.shape[0] != expected_n_keypoints:
-            return (
-                False,
-                f"Number of output keypoints does not match expected ((T2 - T1) * K) = {expected_n_keypoints}.",
-            )
-        return True, ""

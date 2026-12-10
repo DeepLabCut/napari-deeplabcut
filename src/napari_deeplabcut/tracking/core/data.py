@@ -17,7 +17,7 @@ class TrackingWorkerData:
     tracker_name: str  # model name
     video: np.ndarray
     keypoints: np.ndarray  # (num_keypoint, 3)
-    # [0]: frame number in `video` [1]: x, [2]: y
+    # [0]: frame number in `video` [1]: y, [2]: x
 
     keypoint_features: pd.DataFrame
     # one row per query keypoint. Order must be preserved.
@@ -40,7 +40,7 @@ class TrackingModelInputs:
 class RawModelOutputs:
     """Outputs from tracking model processing."""
 
-    keypoints: np.ndarray  # (num_frames, num_keypoints, 2)
+    keypoints: np.ndarray  # (num_frames, num_keypoints, 2) as (x, y)
     keypoint_features: dict[str, Any]  # Additional features if needed
 
 
@@ -51,8 +51,8 @@ class TrackingWorkerOutput:
 
     keypoints: (N, 3)
         [:, 0] = frame index (int)
-        [:, 1] = x coordinate (float)
-        [:, 2] = y coordinate (float)
+        [:, 1] = y coordinate (float)
+        [:, 2] = x coordinate (float)
 
     keypoint_features:
         shape (N, M), one row per tracked keypoint row, aligned with `keypoints`
