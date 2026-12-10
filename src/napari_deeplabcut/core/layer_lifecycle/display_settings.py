@@ -35,6 +35,9 @@ class PointsDisplaySettings:
     # If True, copy/derive size from the source layer.
     copy_size_from_source: bool = False
 
+    # If True, color faces by label or id from the layer's metadata `face_color_cycles`.
+    color_faces_from_metadata: bool = False
+
 
 TRACKING_RESULT_POINTS_DISPLAY = PointsDisplaySettings(
     symbol="cross",
@@ -42,6 +45,7 @@ TRACKING_RESULT_POINTS_DISPLAY = PointsDisplaySettings(
     border_width=0.15,
     border_color="green",
     copy_size_from_source=True,
+    color_faces_from_metadata=True,
 )
 
 MACHINE_LABELS_POINTS_DISPLAY = PointsDisplaySettings(
@@ -91,6 +95,9 @@ def apply_points_display_settings(
     if settings.copy_size_from_source and source is not None:
         _copy_point_size(layer, source)
 
+    if settings.color_faces_from_metadata:
+        _color_faces_from_metadata(layer)
+
     if settings.border_width is not None:
         _safe_set(layer, "border_width", settings.border_width)
 
@@ -125,6 +132,20 @@ def _safe_set(obj: Any, attr: str, value: Any) -> None:
             getattr(obj, "name", obj),
             exc_info=True,
         )
+
+
+def _color_faces_from_metadata(layer: Points) -> None:
+    ids = layer.features["id"] if "id" in layer.features else ()
+    prop = "id" if len(ids) and ids.iloc[0] else "label"
+    cycle = ((layer.metadata or {}).get("face_color_cycles") or {}).get(prop)
+    if not cycle or prop not in layer.features:
+        return
+    try:
+        layer.face_color_cycle = cycle
+        layer.face_color = prop
+        layer.face_color_mode = "cycle"
+    except Exception:
+        logger.debug("Failed to color faces by %r on layer %r", prop, getattr(layer, "name", layer), exc_info=True)
 
 
 def _copy_point_size(layer: Points, source: Points) -> None:

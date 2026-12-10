@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import numpy as np
+import pandas as pd
+import pytest
 from napari.layers import Points
 
 from napari_deeplabcut.core.layer_lifecycle.display_settings import (
@@ -99,3 +101,21 @@ def test_apply_tracking_display_role_uses_configured_presentation_and_copies_sou
 
     if TRACKING_RESULT_POINTS_DISPLAY.copy_size_from_source:
         assert np.all(np.asarray(target.size) == 17)
+
+
+@pytest.mark.parametrize(("ids", "prop"), [(["", ""], "label"), (["mouse1", "mouse2"], "id")])
+def test_apply_tracking_display_role_colors_faces_from_metadata_cycles(qtbot, ids, prop):
+    cycles = {
+        "label": {"nose": np.array([1.0, 0.0, 0.0, 1.0]), "tail": np.array([0.0, 1.0, 0.0, 1.0])},
+        "id": {"mouse1": np.array([0.0, 0.0, 1.0, 1.0]), "mouse2": np.array([1.0, 1.0, 0.0, 1.0])},
+    }
+    layer = Points(
+        np.array([[0, 1, 2], [0, 3, 4]], dtype=float),
+        features=pd.DataFrame({"label": ["nose", "tail"], "id": ids}),
+        metadata={"face_color_cycles": cycles},
+    )
+
+    apply_points_display_role(layer, PointsDisplaySource.TRACKING_RESULT)
+
+    expected = np.array([cycles[prop][value] for value in layer.features[prop]])
+    assert np.allclose(layer.face_color, expected)

@@ -380,9 +380,6 @@ class TrackingControls(ViewerSingletonWidget):
 
         # Distinguish tracking results visually
         self.lifecycle_manager.apply_points_display_settings(layer, source=source)
-        keypoint_controls = KeypointControls.get_existing(self._viewer)
-        if keypoint_controls is not None:
-            keypoint_controls._apply_points_coloring_from_metadata(layer)
 
         return layer
 
