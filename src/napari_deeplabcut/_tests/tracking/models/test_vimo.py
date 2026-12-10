@@ -95,6 +95,18 @@ def test_vimo_requirement_error_names_missing_packages(monkeypatch):
     assert "einops" in VimoFast.requirement_error()
 
 
+def test_vimo_requirement_error_points_torchvision_to_matching_torch_build(monkeypatch):
+    find_spec = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util, "find_spec", lambda name, *a: None if name == "torchvision" else find_spec(name, *a)
+    )
+
+    error = VimoFast.requirement_error()
+
+    assert f"torch {torch.__version__}" in error
+    assert "[tracking]" not in error
+
+
 def test_vimo_fast_has_no_requirement_error_when_installed(monkeypatch):
     monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: object())
 

@@ -38,12 +38,20 @@ class _VimoTracker(PointQueryTracker):
     @classmethod
     def requirement_error(cls) -> str | None:
         missing = [name for name in VIMO_HUB_DEPENDENCIES if importlib.util.find_spec(name) is None]
-        if missing:
-            return (
-                f"{cls.name} needs these packages: {', '.join(missing)}. "
-                "Install them with `pip install napari-deeplabcut[tracking]`."
+        if not missing:
+            return None
+        hints = []
+        if "torchvision" in missing:
+            import torch
+
+            hints.append(
+                f"Install the torchvision build matching torch {torch.__version__} "
+                "(https://pytorch.org/get-started/locally/)."
+                "We cannot install it as it could silently update torch and break your CUDA installation."
             )
-        return None
+        if set(missing) - {"torchvision"}:
+            hints.append("Install the other missing packages with `pip install napari-deeplabcut[tracking]`.")
+        return f"{cls.name} needs these packages: {', '.join(missing)}. " + " ".join(hints)
 
     @classmethod
     def pending_download(cls) -> str | None:
