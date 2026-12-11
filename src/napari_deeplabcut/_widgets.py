@@ -90,6 +90,7 @@ from .core.trails import TrailsController
 from .napari_compat import apply_points_layer_ui_tweaks
 from .ui.base_widget import ViewerSingletonWidget
 from .ui.color_scheme_display import ColorSchemePanel
+from .ui.components.dropdown import DropdownMenu
 from .ui.cropping import (
     build_video_action_menu,
     handle_apply_crop_toggled,
@@ -99,10 +100,7 @@ from .ui.cropping import (
 )
 from .ui.debug_window import DebugTextWindow, make_issue_report_provider
 from .ui.dialogs import Shortcuts, Tutorial
-from .ui.labels_and_dropdown import (
-    DropdownMenu,
-    KeypointsDropdownMenu,
-)
+from .ui.keypoints_dropdown import KeypointsDropdownMenu
 from .ui.layer_stats import LayerStatusPanel
 from .ui.plots.trajectory import TrajectoryMatplotlibCanvas
 from .ui.ui_dialogs.save import PointsLayerSaveWorkflow

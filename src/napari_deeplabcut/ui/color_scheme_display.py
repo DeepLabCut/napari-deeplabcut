@@ -25,7 +25,7 @@ from napari_deeplabcut.config.settings import DEFAULT_MULTI_ANIMAL_INDIVIDUAL_CM
 from napari_deeplabcut.core import keypoints
 from napari_deeplabcut.core.keypoints import build_color_cycles
 from napari_deeplabcut.core.project_paths import infer_dlc_project
-from napari_deeplabcut.ui.labels_and_dropdown import LabelPair
+from napari_deeplabcut.ui.components.labels import LabelPair
 
 logger = logging.getLogger(__name__)
 
