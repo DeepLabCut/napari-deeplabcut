@@ -3,6 +3,8 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from dlccore.config import ProjectConfig
+
 import napari_deeplabcut.core.io as io
 from napari_deeplabcut.core.metadata import read_points_meta
 from napari_deeplabcut.core.project_paths import (
@@ -15,9 +17,10 @@ from napari_deeplabcut.core.project_paths import (
 logger = logging.getLogger("napari_deeplabcut.core.config_sync")
 
 _POINT_SIZE_KEY = "dotsize"
+_DEFAULT_POINT_SIZE: int = ProjectConfig.model_fields[_POINT_SIZE_KEY].default
 
 
-def _coerce_point_size(value, *, default: int = 6, minimum: int = 1, maximum: int = 100) -> int:
+def _coerce_point_size(value, *, default: int = _DEFAULT_POINT_SIZE, minimum: int = 1, maximum: int = 100) -> int:
     try:
         size = int(round(float(value)))
     except Exception:
