@@ -19,6 +19,7 @@ from napari_deeplabcut.core.dataframes import (
     merge_multiple_scorers,
     merge_save_df,
 )
+from napari_deeplabcut.core.errors import UnmatchedImagePathsError
 from napari_deeplabcut.core.schemas import PointsWriteInputModel
 
 # -----------------------------------------------------------------------------
@@ -742,8 +743,51 @@ def test_merge_save_df_merge_refuses_no_row_overlap_after_harmonization():
         columns=cols,
     )
 
-    with pytest.raises(ValueError, match="Cannot merge annotations"):
+    with pytest.raises(UnmatchedImagePathsError, match="lists different images"):
         merge_save_df(df_old, df_new, nan_clears_existing=True)
+
+
+@pytest.mark.xfail(
+    reason="an integer path part (a video folder named e.g. 2019, read back as a number from a CSV-converted file) "
+    "is not cast to text before rows are compared, so it never matches the open image's path; DeepLabCut's "
+    "guarantee_multiindex_rows casts it",
+    strict=True,
+    raises=UnmatchedImagePathsError,
+)
+def test_merge_save_df_matches_a_numeric_folder_stored_as_an_integer():
+    cols = cols_4level(scorer="S", individuals=("",), bodyparts=("nose",), coords=("x", "y"))
+    df_old = pd.DataFrame(
+        [[1.0, 2.0]], index=pd.MultiIndex.from_tuples([("labeled-data", 2019, "img000.png")]), columns=cols
+    )
+    df_new = pd.DataFrame(
+        [[np.nan, np.nan]], index=pd.MultiIndex.from_tuples([("labeled-data", "2019", "img000.png")]), columns=cols
+    )
+
+    merged = merge_save_df(df_old, df_new, nan_clears_existing=True)
+
+    assert merged.isna().all().all()
+
+
+def test_merge_save_df_no_overlap_shows_paths_of_the_same_image():
+    cols = cols_4level(scorer="S", individuals=("",), bodyparts=("nose",), coords=("x", "y"))
+    df_old = pd.DataFrame(
+        [[1.0, 2.0], [3.0, 4.0]],
+        index=pd.MultiIndex.from_tuples([("project", "test", "img009.png"), ("project", "test", "img000.png")]),
+        columns=cols,
+    )
+    df_new = pd.DataFrame(
+        [[np.nan, np.nan], [np.nan, np.nan]],
+        index=pd.MultiIndex.from_tuples(
+            [("labeled-data", "test", "img000.png"), ("labeled-data", "test", "img005.png")]
+        ),
+        columns=cols,
+    )
+
+    with pytest.raises(UnmatchedImagePathsError) as excinfo:
+        merge_save_df(df_old, df_new, nan_clears_existing=True)
+
+    assert "In the labels file: project/test/img000.png\n" in str(excinfo.value)
+    assert "Open in napari: labeled-data/test/img000.png\n" in str(excinfo.value)
 
 
 # -----------------------------------------------------------------------------
