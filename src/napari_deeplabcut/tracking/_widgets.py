@@ -46,7 +46,7 @@ from .core.data import (
     add_query_identity_columns,
     build_tracking_result_metadata,
 )
-from .core.models import AVAILABLE_TRACKERS
+from .core.models import AVAILABLE_TRACKERS, DEFAULT_TRACKER
 from .core.refine import apply_delete_tracking_points_in_future, preview_delete_tracking_points_in_future
 from .core.utils import (
     make_tracking_iteration_name,
@@ -77,6 +77,8 @@ class TrackingControls(ViewerSingletonWidget):
         self._tracking_method_combo = QComboBox()
         self._model_info_button = QToolButton()
         apply_help_info_icon(self._model_info_button, theme=getattr(self._viewer, "theme", None))
+        side = self._model_info_button.iconSize().width() + 8
+        self._model_info_button.setFixedSize(side, side)
         self._keypoint_layer_combo: ComboBox = create_widget(annotation=Points)
         self._video_layer_combo: ComboBox = create_widget(annotation=Image)
         self._video_layer_combo.changed.connect(self._video_layer_changed)
@@ -155,11 +157,13 @@ class TrackingControls(ViewerSingletonWidget):
     def _set_model_info_tooltip(self, current_model_name: str = None):
         """Retrieves the display info for the selected model and sets it as tooltip for the model info button."""
         tracker_info = AVAILABLE_TRACKERS.get(current_model_name, None)
-        tracker_info = tracker_info["class"].info_text if tracker_info is not None else None
-        if tracker_info is not None:
-            self._model_info_button.setToolTip(tracker_info)
-        else:
-            self._model_info_button.setToolTip("")
+        tracker_cls = tracker_info["class"] if tracker_info is not None else None
+        self._model_info_button.setToolTip(tracker_cls.info_text if tracker_cls is not None else "")
+        self._model_info_button.setStyleSheet(
+            f"QToolButton {{ border: 2px solid #f2c200; border-radius: {self._model_info_button.width() // 2}px; }}"
+            if tracker_cls is not None and tracker_cls.info_warning
+            else ""
+        )
 
     def _show_model_info(self):
         """Show the selected model's info in a message box."""
@@ -846,7 +850,7 @@ class TrackingControls(ViewerSingletonWidget):
         self.setLayout(QVBoxLayout())
         ## Model selection
         self._tracking_method_combo.addItems(AVAILABLE_TRACKERS.keys())
-        self._tracking_method_combo.setCurrentIndex(0)
+        self._tracking_method_combo.setCurrentText(DEFAULT_TRACKER)
 
         _model_info_layout = QHBoxLayout()
         _model_info_layout.addWidget(QLabel("Tracker"))

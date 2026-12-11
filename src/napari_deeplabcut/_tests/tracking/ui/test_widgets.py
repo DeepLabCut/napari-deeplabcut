@@ -11,7 +11,7 @@ from qtpy.QtWidgets import QMessageBox
 from napari_deeplabcut.config.settings import TRACKING_SHORTCUTS_ENABLED
 from napari_deeplabcut.tracking._widgets import TrackingControls
 from napari_deeplabcut.tracking.core.data import TrackingWorkerData
-from napari_deeplabcut.tracking.core.models import AVAILABLE_TRACKERS
+from napari_deeplabcut.tracking.core.models import AVAILABLE_TRACKERS, Cotracker3Online
 from napari_deeplabcut.ui.dialogs import Shortcuts
 
 from ...conftest import force_show
@@ -146,8 +146,21 @@ def test_tracking_controls_initial_state(empty_tracking_env):
     assert set(items) >= set(AVAILABLE_TRACKERS.keys())
 
     current = tc._tracking_method_combo.currentText()
+    assert current == Cotracker3Online.name
     info = AVAILABLE_TRACKERS[current]["class"].info_text
     assert tc._model_info_button.toolTip() == info
+
+
+def test_model_info_button_outlined_only_for_models_with_info_warning(empty_tracking_env):
+    from napari_deeplabcut.tracking.core.models import Cotracker3, Cotracker3Online
+
+    _viewer, tc = empty_tracking_env
+
+    tc._tracking_method_combo.setCurrentText(Cotracker3.name)
+    assert "border" in tc._model_info_button.styleSheet()
+
+    tc._tracking_method_combo.setCurrentText(Cotracker3Online.name)
+    assert tc._model_info_button.styleSheet() == ""
 
 
 def test_model_info_button_shows_clickable_links(empty_tracking_env, monkeypatch):

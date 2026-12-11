@@ -16,9 +16,9 @@ VIMO_HUB_DEPENDENCIES = ("torchvision", "einops", "safetensors", "huggingface_hu
 
 _VIMO_INFO = (
     '<a href="https://arxiv.org/abs/2612.13468">Robust, Then Precise: '
-    "Making Video Models Great Point Trackers</a> (Bauer and Ommer, 2026). "
+    "Making Video Models Great Point Trackers</a> (Bauer and Ommer, 2026).<br>"
     '<a href="https://compvis.github.io/vimo-tracker">Project page</a>, '
-    '<a href="https://github.com/CompVis/vimo-tracker">code</a>.<br>'
+    '<a href="https://github.com/CompVis/vimo-tracker">code</a>.<br><br>'
     'Weights: <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a>, '
     "non-commercial use only."
 )
@@ -109,8 +109,8 @@ class VimoFast(_VimoTracker):
     weight_files = ("student_tapnextpp.safetensors",)
     download_size = "978 MB"
     info_text = (
-        "VimoTracker fast: TAPNext++ student distilled from VimoTracker cosmos. "
-        "Downloads 978 MB of weights on first use.<br>" + _VIMO_INFO
+        "VimoTracker fast: TAPNext++ student distilled from VimoTracker cosmos.<br><br>"
+        "Downloads 978 MB of weights on first use.<br><br>" + _VIMO_INFO
     )
 
 
@@ -124,9 +124,9 @@ class VimoCosmos(_VimoTracker):
     weight_files = ("tracker_cosmos.safetensors", "refiner_cosmos.safetensors")
     download_size = "3.8 GB"
     info_text = (
-        "VimoTracker cosmos: Cosmos-Predict2.5-2B video model tracker with refiner. "
-        "Needs a CUDA GPU with bf16 support and about 13 GB of memory. "
-        "Downloads 3.8 GB of weights on first use.<br>" + _VIMO_INFO
+        "VimoTracker cosmos: Cosmos-Predict2.5-2B video model tracker with refiner.<br><br>"
+        "Needs a CUDA GPU with bf16 support and about 13 GB of memory.<br><br>"
+        "Downloads 3.8 GB of weights on first use.<br><br>" + _VIMO_INFO
     )
 
     @classmethod
