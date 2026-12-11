@@ -1,11 +1,12 @@
 import os
 
+from dlccore.config import ProjectConfig
 from qtpy.QtCore import QSettings, Qt
 
 from .utils import _get_int_env
 
 # Colormap settings
-DEFAULT_SINGLE_ANIMAL_CMAP = "rainbow"
+DEFAULT_SINGLE_ANIMAL_CMAP: str = ProjectConfig.model_fields["colormap"].default
 DEFAULT_MULTI_ANIMAL_INDIVIDUAL_CMAP = "Set3"
 
 # UI settings
