@@ -77,6 +77,8 @@ class TrackingControls(ViewerSingletonWidget):
         self._tracking_method_combo = QComboBox()
         self._model_info_button = QToolButton()
         apply_help_info_icon(self._model_info_button, theme=getattr(self._viewer, "theme", None))
+        side = self._model_info_button.iconSize().width() + 8
+        self._model_info_button.setFixedSize(side, side)
         self._keypoint_layer_combo: ComboBox = create_widget(annotation=Points)
         self._video_layer_combo: ComboBox = create_widget(annotation=Image)
         self._video_layer_combo.changed.connect(self._video_layer_changed)
@@ -158,7 +160,7 @@ class TrackingControls(ViewerSingletonWidget):
         tracker_cls = tracker_info["class"] if tracker_info is not None else None
         self._model_info_button.setToolTip(tracker_cls.info_text if tracker_cls is not None else "")
         self._model_info_button.setStyleSheet(
-            "QToolButton { border: 2px solid #f2c200; border-radius: 4px; }"
+            f"QToolButton {{ border: 2px solid #f2c200; border-radius: {self._model_info_button.width() // 2}px; }}"
             if tracker_cls is not None and tracker_cls.info_warning
             else ""
         )
