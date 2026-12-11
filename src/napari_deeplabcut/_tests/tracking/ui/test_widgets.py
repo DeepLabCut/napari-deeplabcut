@@ -11,7 +11,7 @@ from qtpy.QtWidgets import QMessageBox
 from napari_deeplabcut.config.settings import TRACKING_SHORTCUTS_ENABLED
 from napari_deeplabcut.tracking._widgets import TrackingControls
 from napari_deeplabcut.tracking.core.data import TrackingWorkerData
-from napari_deeplabcut.tracking.core.models import AVAILABLE_TRACKERS
+from napari_deeplabcut.tracking.core.models import AVAILABLE_TRACKERS, Cotracker3Online
 from napari_deeplabcut.ui.dialogs import Shortcuts
 
 from ...conftest import force_show
@@ -146,6 +146,7 @@ def test_tracking_controls_initial_state(empty_tracking_env):
     assert set(items) >= set(AVAILABLE_TRACKERS.keys())
 
     current = tc._tracking_method_combo.currentText()
+    assert current == Cotracker3Online.name
     info = AVAILABLE_TRACKERS[current]["class"].info_text
     assert tc._model_info_button.toolTip() == info
 

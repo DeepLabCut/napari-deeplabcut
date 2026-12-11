@@ -46,7 +46,7 @@ from .core.data import (
     add_query_identity_columns,
     build_tracking_result_metadata,
 )
-from .core.models import AVAILABLE_TRACKERS
+from .core.models import AVAILABLE_TRACKERS, DEFAULT_TRACKER
 from .core.refine import apply_delete_tracking_points_in_future, preview_delete_tracking_points_in_future
 from .core.utils import (
     make_tracking_iteration_name,
@@ -848,7 +848,7 @@ class TrackingControls(ViewerSingletonWidget):
         self.setLayout(QVBoxLayout())
         ## Model selection
         self._tracking_method_combo.addItems(AVAILABLE_TRACKERS.keys())
-        self._tracking_method_combo.setCurrentIndex(0)
+        self._tracking_method_combo.setCurrentText(DEFAULT_TRACKER)
 
         _model_info_layout = QHBoxLayout()
         _model_info_layout.addWidget(QLabel("Tracker"))
