@@ -12,6 +12,7 @@ from napari.layers import Image, Points, Shapes, Tracks
 from qtpy.QtCore import QTimer
 
 from napari_deeplabcut.config.models import AnnotationKind, DLCHeaderModel
+from napari_deeplabcut.config.settings import DEFAULT_PCUTOFF, DEFAULT_SINGLE_ANIMAL_CMAP
 from napari_deeplabcut.core.keypoints import build_color_cycles
 from napari_deeplabcut.utils.deprecations import deprecated
 
@@ -30,8 +31,8 @@ def populate_keypoint_layer_properties(
     likelihood: Sequence[float] | None = None,
     paths: list[str] | None = None,
     size: int | None = 8,
-    pcutoff: float | None = 0.6,
-    colormap: str | None = "viridis",
+    pcutoff: float | None = DEFAULT_PCUTOFF,
+    colormap: str | None = DEFAULT_SINGLE_ANIMAL_CMAP,
 ) -> dict:
     """
     Populate metadata and display properties for a keypoint Points layer.

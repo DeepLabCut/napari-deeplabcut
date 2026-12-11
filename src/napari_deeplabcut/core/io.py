@@ -46,6 +46,7 @@ from pydantic import ValidationError
 from napari_deeplabcut import misc
 from napari_deeplabcut.config.models import AnnotationKind, DLCHeaderModel, PointsMetadata
 from napari_deeplabcut.config.settings import (
+    DEFAULT_PCUTOFF,
     DEFAULT_SINGLE_ANIMAL_CMAP,
     VIDEO_READER_CHUNK_TARGET_MB,
     VIDEO_READER_MIN_CHUNK_SIZE,
@@ -194,12 +195,15 @@ def read_hdf_single(file: Path, *, kind: AnnotationKind | None = None) -> list[L
     logger.debug("READ_HDF header.bodyparts=%s", header.bodyparts)
 
     # Handle legacy/single-animal column layout by inserting empty "individuals" level.
-    # Colormap selection also falls back to config when possible.
+    # Colormap and pcutoff come from the config when possible.
     try:
-        config_colormap = load_project_config(find_nearest_config(file, max_levels=3)).colormap
+        config = load_project_config(find_nearest_config(file, max_levels=3))
+        config_colormap = config.colormap
+        config_pcutoff = config.pcutoff
     except Exception as e:
-        logger.warning("Could not load config for %s; falling back to default colormap. Error: %s", file, e)
+        logger.warning("Could not load config for %s; falling back to default display settings. Error: %s", file, e)
         config_colormap = DEFAULT_SINGLE_ANIMAL_CMAP
+        config_pcutoff = DEFAULT_PCUTOFF
     if "individuals" not in temp.columns.names:
         old_idx = temp.columns.to_frame()
         old_idx.insert(0, "individuals", "")
@@ -248,6 +252,7 @@ def read_hdf_single(file: Path, *, kind: AnnotationKind | None = None) -> list[L
         ids=df["individuals"],
         likelihood=df.get("likelihood"),
         paths=list(paths2inds),
+        pcutoff=config_pcutoff,
         colormap=config_colormap,
     )
     layer_props["name"] = file.stem
@@ -400,6 +405,7 @@ def _resolve_multianimalproject_for_write(
                 logger.debug("Resolved multianimalproject=%s from config at %s", cfg.multianimalproject, cfg_path)
                 return cfg.multianimalproject
         except Exception:
+            logger.debug("Could not resolve multianimalproject from candidate %s", candidate, exc_info=True)
             continue
 
     logger.debug("Could not resolve multianimalproject flag from any candidate configs.")
