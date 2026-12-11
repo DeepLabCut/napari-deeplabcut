@@ -578,13 +578,14 @@ class PointsLayerSaveWorkflow:
         if cfg_path:
             try:
                 scorer = load_scorer_from_config(cfg_path)
-            except Exception:
+            except Exception as e:
                 self.logger.exception("Failed to load auto-discovered config.yaml: %s", cfg_path)
                 warn_invalid_config_for_scorer(
                     self.parent,
                     config_path=cfg_path,
                     reason="unreadable",
                     auto_found=True,
+                    error=str(e),
                 )
                 return False
 

@@ -36,9 +36,9 @@ import cv2
 import dask.array as da
 import numpy as np
 import pandas as pd
-import yaml
 from dask import delayed
 from dask_image.imread import imread
+from dlccore import config as dlccore_config
 from napari.types import LayerData
 from natsort import natsorted
 from pydantic import ValidationError
@@ -46,6 +46,7 @@ from pydantic import ValidationError
 from napari_deeplabcut import misc
 from napari_deeplabcut.config.models import AnnotationKind, DLCHeaderModel, PointsMetadata
 from napari_deeplabcut.config.settings import (
+    DEFAULT_PCUTOFF,
     DEFAULT_SINGLE_ANIMAL_CMAP,
     VIDEO_READER_CHUNK_TARGET_MB,
     VIDEO_READER_MIN_CHUNK_SIZE,
@@ -100,35 +101,34 @@ LOG_VIDEO_READER_TIMING = False
 # =============================================================================
 
 
-def load_config(config_path: str):
+def load_config(config_path: str | Path) -> dict:
     # NOTE: intentionally minimal; callers own error handling
-    try:
-        with open(config_path) as file:
-            return yaml.safe_load(file)
-    except yaml.YAMLError as e:
-        logger.warning(f"Invalid YAML in config file {config_path}: {e}")
-        raise e
+    return dlccore_config.read_config_as_dict(config_path)
+
+
+def load_project_config(config_path: str | Path) -> dlccore_config.ProjectConfig:
+    return dlccore_config.ProjectConfig.from_yaml(config_path)
 
 
 # Read config file and create keypoint layer metadata
 def read_config(configname: str) -> list[LayerData]:
-    config = load_config(configname)
+    config = load_project_config(configname)
     header = DLCHeaderModel.from_config(config)
     layer_props = populate_keypoint_layer_properties(
         header,
-        size=config["dotsize"],
-        pcutoff=config["pcutoff"],
-        colormap=config["colormap"],
+        size=config.dotsize,
+        pcutoff=config.pcutoff,
+        colormap=config.colormap,
         likelihood=np.array([1]),
     )
-    layer_props["name"] = f"CollectedData_{config['scorer']}"
+    layer_props["name"] = f"CollectedData_{config.scorer}"
     layer_props["ndim"] = 3
     layer_props["property_choices"] = layer_props.pop("properties")
     layer_props["metadata"]["project"] = str(Path(configname).parent)
-    layer_props["metadata"]["config_colormap"] = str(config.get("colormap", DEFAULT_SINGLE_ANIMAL_CMAP))
+    layer_props["metadata"]["config_colormap"] = config.colormap
 
-    conversion_tables = config.get("SuperAnimalConversionTables")
-    if conversion_tables is not None:
+    conversion_tables = config.SuperAnimalConversionTables
+    if conversion_tables:
         super_animal, table = conversion_tables.popitem()
         layer_props["metadata"]["tables"] = {super_animal: table}
     return [(None, layer_props, "points")]
@@ -136,8 +136,7 @@ def read_config(configname: str) -> list[LayerData]:
 
 def write_config(config_path: str | Path, params: dict[str, Any]) -> None:
     """Write DeepLabCut config.yaml parameters."""
-    with open(str(config_path), "w", encoding="utf-8") as f:
-        yaml.safe_dump(params, f)
+    dlccore_config.write_config(config_path, params)
 
 
 # =============================================================================
@@ -196,13 +195,15 @@ def read_hdf_single(file: Path, *, kind: AnnotationKind | None = None) -> list[L
     logger.debug("READ_HDF header.bodyparts=%s", header.bodyparts)
 
     # Handle legacy/single-animal column layout by inserting empty "individuals" level.
-    # Colormap selection also falls back to config when possible.
+    # Colormap and pcutoff come from the config when possible.
     try:
-        cfg = load_config(find_nearest_config(file, max_levels=3))
-        config_colormap = str(cfg.get("colormap", DEFAULT_SINGLE_ANIMAL_CMAP))
+        config = load_project_config(find_nearest_config(file, max_levels=3))
+        config_colormap = config.colormap
+        config_pcutoff = config.pcutoff
     except Exception as e:
-        logger.warning("Could not load config for %s; falling back to default colormap. Error: %s", file, e)
+        logger.warning("Could not load config for %s; falling back to default display settings. Error: %s", file, e)
         config_colormap = DEFAULT_SINGLE_ANIMAL_CMAP
+        config_pcutoff = DEFAULT_PCUTOFF
     if "individuals" not in temp.columns.names:
         old_idx = temp.columns.to_frame()
         old_idx.insert(0, "individuals", "")
@@ -251,6 +252,7 @@ def read_hdf_single(file: Path, *, kind: AnnotationKind | None = None) -> list[L
         ids=df["individuals"],
         likelihood=df.get("likelihood"),
         paths=list(paths2inds),
+        pcutoff=config_pcutoff,
         colormap=config_colormap,
     )
     layer_props["name"] = file.stem
@@ -398,13 +400,12 @@ def _resolve_multianimalproject_for_write(
     for candidate in candidates:
         try:
             cfg_path = find_nearest_config(candidate, max_levels=3)
-            cfg = load_config(str(cfg_path))
-            if isinstance(cfg, dict) and "multianimalproject" in cfg:
-                logger.debug(
-                    "Resolved multianimalproject=%s from config at %s", cfg.get("multianimalproject"), cfg_path
-                )
-                return bool(cfg.get("multianimalproject", False))
+            cfg = load_project_config(cfg_path)
+            if "multianimalproject" in cfg.model_fields_set:
+                logger.debug("Resolved multianimalproject=%s from config at %s", cfg.multianimalproject, cfg_path)
+                return cfg.multianimalproject
         except Exception:
+            logger.debug("Could not resolve multianimalproject from candidate %s", candidate, exc_info=True)
             continue
 
     logger.debug("Could not resolve multianimalproject flag from any candidate configs.")

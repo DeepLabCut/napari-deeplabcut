@@ -22,7 +22,7 @@ def test_coerce_point_size_rounds_and_clamps():
     assert cs._coerce_point_size("7") == 7
     assert cs._coerce_point_size(-5) == 1
     assert cs._coerce_point_size(999) == 100
-    assert cs._coerce_point_size("not-a-number") == 6
+    assert cs._coerce_point_size("not-a-number") == 12
 
 
 def test_layer_source_path_returns_string_when_available():

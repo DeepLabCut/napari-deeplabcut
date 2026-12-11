@@ -1,12 +1,14 @@
 import os
 
+from dlccore.config import ProjectConfig
 from qtpy.QtCore import QSettings, Qt
 
 from .utils import _get_int_env
 
 # Colormap settings
-DEFAULT_SINGLE_ANIMAL_CMAP = "rainbow"
+DEFAULT_SINGLE_ANIMAL_CMAP: str = ProjectConfig.model_fields["colormap"].default
 DEFAULT_MULTI_ANIMAL_INDIVIDUAL_CMAP = "Set3"
+DEFAULT_PCUTOFF: float = ProjectConfig.model_fields["pcutoff"].default
 
 # UI settings
 _OVERWRITE_CONFIRM_ENABLED_KEY = "napari_deeplabcut/overwrite/confirm_enabled"

@@ -3,6 +3,8 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from dlccore.config import ProjectConfig
+
 import napari_deeplabcut.core.io as io
 from napari_deeplabcut.core.metadata import read_points_meta
 from napari_deeplabcut.core.project_paths import (
@@ -15,9 +17,10 @@ from napari_deeplabcut.core.project_paths import (
 logger = logging.getLogger("napari_deeplabcut.core.config_sync")
 
 _POINT_SIZE_KEY = "dotsize"
+_DEFAULT_POINT_SIZE: int = ProjectConfig.model_fields[_POINT_SIZE_KEY].default
 
 
-def _coerce_point_size(value, *, default: int = 6, minimum: int = 1, maximum: int = 100) -> int:
+def _coerce_point_size(value, *, default: int = _DEFAULT_POINT_SIZE, minimum: int = 1, maximum: int = 100) -> int:
     try:
         size = int(round(float(value)))
     except Exception:
@@ -163,13 +166,6 @@ def load_point_size_from_config(config_path: str | Path | None) -> int | None:
         logger.debug("Could not read config file %r", config_path, exc_info=True)
         return None
 
-    if not isinstance(cfg, dict):
-        logger.debug(
-            "Config file %r did not contain a mapping; ignoring for point-size load.",
-            config_path,
-        )
-        return None
-
     if _POINT_SIZE_KEY in cfg:
         return _coerce_point_size(cfg.get(_POINT_SIZE_KEY))
     return None
@@ -195,13 +191,6 @@ def save_point_size_to_config(config_path: str | Path | None, size: int) -> bool
     except Exception:
         logger.debug("Could not read config file %r", config_path, exc_info=True)
         return False
-
-    if not isinstance(cfg, dict):
-        logger.debug(
-            "Config file %r did not contain a mapping; replacing with empty config for point-size sync.",
-            config_path,
-        )
-        cfg = {}
 
     old_value = cfg.get(_POINT_SIZE_KEY, None)
 
