@@ -14,8 +14,8 @@ COTRACKER3_ONLINE_WEIGHTS = "scaled_online.pth"
 
 _COTRACKER_INFO = (
     '<a href="https://arxiv.org/abs/2410.11831">CoTracker3: Simpler and Better Point Tracking by '
-    "Pseudo-Labelling Real Videos</a> (Karaev et al., 2024). "
-    '<a href="https://cotracker3.github.io/">Project page</a>.<br>'
+    "Pseudo-Labelling Real Videos</a> (Karaev et al., 2024).<br>"
+    '<a href="https://cotracker3.github.io/">Project page</a>.<br><br>'
     'Weights: <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a>, '
     "non-commercial use only."
 )
@@ -32,11 +32,11 @@ class Cotracker3(PointQueryTracker):
     weights = COTRACKER3_OFFLINE_WEIGHTS
     info_warning = True
     info_text = (
-        "Cotracker 3 offline: sees the whole frame range at once. "
-        "<b>Memory grows with the number of frames, expect about 16 GB for 150 frames, "
-        "so long frame ranges may exhaust GPU memory or RAM.</b> "
-        "Use Cotracker 3 [Online] for long ranges. "
-        "Downloads 102 MB of weights on first use.<br>" + _COTRACKER_INFO
+        "Cotracker 3 offline: sees the whole frame range at once.<br><br>"
+        "<b>Memory grows with the number of frames, expect about 16 GB for 150 frames. "
+        "Long frame ranges may use all GPU memory or RAM.</b><br>"
+        "Use Cotracker 3 [Online] for long ranges.<br><br>"
+        "Downloads 102 MB of weights on first use.<br><br>" + _COTRACKER_INFO
     )
 
     def __init__(self, cfg):
@@ -112,9 +112,10 @@ class Cotracker3Online(Cotracker3):
     weights = COTRACKER3_ONLINE_WEIGHTS
     info_warning = False
     info_text = (
-        "Cotracker 3 online: tracks in sliding windows of 16 frames, so memory does not grow with the number of "
-        "frames. Slightly less accurate than offline through occlusions, since each window only sees past frames. "
-        "Downloads 102 MB of weights on first use.<br>" + _COTRACKER_INFO
+        "Cotracker 3 online: tracks in sliding windows of 16 frames, "
+        "so memory does not grow with the number of frames.<br>"
+        "Slightly less accurate than offline through occlusions, since each window only sees past frames.<br><br>"
+        "Downloads 102 MB of weights on first use.<br><br>" + _COTRACKER_INFO
     )
 
     def run(self, inputs: TrackingModelInputs, progress_callback, stop_callback) -> RawModelOutputs:
