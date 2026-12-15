@@ -51,6 +51,16 @@ class TrackingModel(ABC):
         self.device = self.auto_set_device()
         self.model = self.load_model(self.device)
 
+    @classmethod
+    def requirement_error(cls) -> str | None:
+        """Requirement issues blocking a tracker, or None. Checked on the main thread before tracking starts."""
+        return None
+
+    @classmethod
+    def pending_download(cls) -> str | None:
+        """Download required before this tracker runs or None. Shown to the user for info."""
+        return None
+
     def auto_set_device(self):
         """Automatically set the device for the model.
         Override this method if you have specific device requirements.

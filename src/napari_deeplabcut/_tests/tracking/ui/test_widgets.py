@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from qtpy.QtCore import Qt
+from qtpy.QtWidgets import QMessageBox
 
 from napari_deeplabcut.config.settings import TRACKING_SHORTCUTS_ENABLED
 from napari_deeplabcut.tracking._widgets import TrackingControls
@@ -36,7 +37,9 @@ def _get_tracking_controls(viewer: napari.Viewer) -> TrackingControls:
 
 @pytest.fixture
 def patch_tracking_side_effects(monkeypatch):
-    """Disable plugin hooks that assume full DLC metadata / plot state."""
+    """Disable plugin hooks that assume full DLC metadata / plot state, and treat tracker weights as cached."""
+    for entry in AVAILABLE_TRACKERS.values():
+        monkeypatch.setattr(entry["class"], "pending_download", classmethod(lambda cls: None))
     monkeypatch.setattr(
         "napari_deeplabcut._widgets.KeypointControls.on_insert",
         lambda *args, **kwargs: None,
@@ -149,6 +152,25 @@ def test_tracking_controls_initial_state(empty_tracking_env):
     assert tc._model_info_button.toolTip() == info
 
 
+def test_model_info_button_shows_clickable_links(empty_tracking_env, monkeypatch):
+    from qtpy.QtWidgets import QLabel, QMessageBox
+
+    from napari_deeplabcut.tracking.core.models import VimoFast
+
+    _viewer, tc = empty_tracking_env
+    shown = []
+    monkeypatch.setattr(QMessageBox, "exec_", lambda box: shown.append(box))
+
+    tc._tracking_method_combo.setCurrentText(VimoFast.name)
+    tc._model_info_button.click()
+
+    (box,) = shown
+    assert box.text() == VimoFast.info_text
+    labels = [label for label in box.findChildren(QLabel) if label.text() == VimoFast.info_text]
+    assert labels and labels[0].openExternalLinks()
+    assert labels[0].textFormat() == Qt.AutoText and Qt.mightBeRichText(VimoFast.info_text)
+
+
 def test_tracking_controls_uses_unwrapped_viewer_for_layer_manager(make_napari_viewer_proxy, qtbot):
     """Tracking controls may be opened before Keypoint controls.
 
@@ -244,6 +266,44 @@ def test_invalid_target_does_not_emit_request(tracking_env, qtbot, method_name, 
     getattr(tc, method_name)()
     qtbot.wait(20)
 
+    assert captured == []
+
+
+def _ready_to_track_forward(tracking_env):
+    viewer, tc, _video_layer, points_layer = tracking_env
+    _stub_worker_start(tc)
+    _put_all_points_on_frame(points_layer, 0)
+    _set_current_tracking_frame(tc, viewer, 0)
+    tc._forward_spinbox_absolute.setValue(3)
+    return tc, AVAILABLE_TRACKERS[tc._tracking_method_combo.currentText()]["class"]
+
+
+@pytest.mark.parametrize(("answer", "n_requests"), [(QMessageBox.Ok, 1), (QMessageBox.Cancel, 0)])
+def test_track_asks_before_tracker_download(tracking_env, monkeypatch, answer, n_requests):
+    tc, tracker_cls = _ready_to_track_forward(tracking_env)
+    monkeypatch.setattr(tracker_cls, "pending_download", classmethod(lambda cls: "Downloads weights."))
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question", lambda parent, title, text, *rest: asked.append(text) or answer)
+
+    captured = _capture_tracking_requests(tc)
+    tc.track_forward()
+
+    assert asked == ["Downloads weights."]
+    assert len(captured) == n_requests
+
+
+def test_track_stops_on_tracker_requirement_error(tracking_env, monkeypatch):
+    import napari
+
+    tc, tracker_cls = _ready_to_track_forward(tracking_env)
+    monkeypatch.setattr(tracker_cls, "requirement_error", classmethod(lambda cls: "Needs a GPU."))
+    warnings = []
+    monkeypatch.setattr(napari.utils.notifications, "show_warning", warnings.append)
+
+    captured = _capture_tracking_requests(tc)
+    tc.track_forward()
+
+    assert warnings == ["Needs a GPU."]
     assert captured == []
 
 
@@ -401,6 +461,48 @@ def test_bothway_backward_is_connected_single_shot(tracking_env, qtbot):
     tc.trackedKeypointsAdded.emit()
     qtbot.wait(20)
     assert len(captured) == 2
+
+
+def test_bothway_cancelled_download_does_not_queue_backward(tracking_env, monkeypatch, qtbot):
+    viewer, tc, _video_layer, points_layer = tracking_env
+    _stub_worker_start(tc)
+    _put_all_points_on_frame(points_layer, 3)
+    _set_current_tracking_frame(tc, viewer, 3)
+    tc._forward_spinbox_absolute.setValue(6)
+    tc._backward_spinbox_absolute.setValue(0)
+    tracker_cls = AVAILABLE_TRACKERS[tc._tracking_method_combo.currentText()]["class"]
+    monkeypatch.setattr(tracker_cls, "pending_download", classmethod(lambda cls: "Downloads weights."))
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Cancel)
+
+    captured = _capture_tracking_requests(tc)
+    tc.track_bothway()
+    assert captured == []
+
+    monkeypatch.setattr(tracker_cls, "pending_download", classmethod(lambda cls: None))
+    tc.track_forward()
+    tc.trackedKeypointsAdded.emit()
+    qtbot.wait(20)
+
+    assert [twd.backward_tracking for twd in captured] == [False]
+
+
+def test_bothway_stopped_forward_does_not_queue_backward(tracking_env, qtbot):
+    viewer, tc, _video_layer, points_layer = tracking_env
+    _stub_worker_start(tc)
+    _put_all_points_on_frame(points_layer, 3)
+    _set_current_tracking_frame(tc, viewer, 3)
+    tc._forward_spinbox_absolute.setValue(6)
+    tc._backward_spinbox_absolute.setValue(0)
+
+    captured = _capture_tracking_requests(tc)
+    tc.track_bothway()
+    tc.tracking_stopped()
+
+    tc.track_forward()
+    tc.trackedKeypointsAdded.emit()
+    qtbot.wait(20)
+
+    assert [twd.backward_tracking for twd in captured] == [False, False]
 
 
 # -----------------------------------------------------------------------------
