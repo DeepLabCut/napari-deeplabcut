@@ -9,23 +9,34 @@ from napari_deeplabcut.tracking.core.models.base import PointQueryTracker, regis
 logger = logging.getLogger(__name__)
 
 COTRACKER_HUB_REPO = "facebookresearch/co-tracker:82e02e8029753ad4ef13cf06be7f4fc5facdda4d"
-COTRACKER3_WEIGHTS = "scaled_offline.pth"
+COTRACKER3_OFFLINE_WEIGHTS = "scaled_offline.pth"
+COTRACKER3_ONLINE_WEIGHTS = "scaled_online.pth"
+
+_COTRACKER_INFO = (
+    '<a href="https://arxiv.org/abs/2410.11831">CoTracker3: Simpler and Better Point Tracking by '
+    "Pseudo-Labelling Real Videos</a> (Karaev et al., 2024).<br>"
+    '<a href="https://cotracker3.github.io/">Project page</a>.<br><br>'
+    'Weights: <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a>, '
+    "non-commercial use only."
+)
 
 
 # pragma: no cover
-ct3 = "Cotracker 3"
+ct3 = "Cotracker 3 [Offline]"
 
 
 @register_backbone(ct3)
 class Cotracker3(PointQueryTracker):
     name = ct3
+    hub_entry = "cotracker3_offline"
+    weights = COTRACKER3_OFFLINE_WEIGHTS
+    info_warning = True
     info_text = (
-        "Cotracker 3 model from Facebook Research. Downloads 102 MB of weights on first use.<br>"
-        '<a href="https://arxiv.org/abs/2410.11831">CoTracker3: Simpler and Better Point Tracking by '
-        "Pseudo-Labelling Real Videos</a> (Karaev et al., 2024). "
-        '<a href="https://cotracker3.github.io/">Project page</a>.<br>'
-        'Weights: <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a>, '
-        "non-commercial use only."
+        "Cotracker 3 offline: sees the whole frame range at once.<br><br>"
+        "<b>Memory grows with the number of frames, expect about 16 GB for 150 frames. "
+        "Long frame ranges may use all GPU memory or RAM.</b><br>"
+        "Use Cotracker 3 [Online] for long ranges.<br><br>"
+        "Downloads 102 MB of weights on first use.<br><br>" + _COTRACKER_INFO
     )
 
     def __init__(self, cfg):
@@ -35,7 +46,7 @@ class Cotracker3(PointQueryTracker):
     def pending_download(cls) -> str | None:
         import torch
 
-        if os.path.isfile(os.path.join(torch.hub.get_dir(), "checkpoints", COTRACKER3_WEIGHTS)):
+        if os.path.isfile(os.path.join(torch.hub.get_dir(), "checkpoints", cls.weights)):
             return None
         return (
             f"{cls.name} will download 102 MB of weights from Hugging Face "
@@ -49,7 +60,7 @@ class Cotracker3(PointQueryTracker):
 
         model = torch.hub.load(
             COTRACKER_HUB_REPO,
-            "cotracker3_offline",
+            self.hub_entry,
             skip_validation=True,
         ).to(device)
         model.eval()
@@ -88,40 +99,70 @@ class Cotracker3(PointQueryTracker):
         if stop_callback():
             return None
 
-        tracks = pred_tracks.detach().cpu().numpy()
-        visibility = pred_visibility.detach().cpu().numpy()
+        return _raw_outputs(pred_tracks, pred_visibility)
 
-        # Normalize shapes:
-        # expected from model: (1, T, K, 2) and (1, T, K, 1) or similar
-        if tracks.ndim == 4 and tracks.shape[0] == 1:
-            tracks = tracks[0]  # -> (T, K, 2)
 
-        if visibility.ndim == 4 and visibility.shape[0] == 1:
-            visibility = visibility[0]  # -> (T, K, 1)
+ct3_online = "Cotracker 3 [Online]"
 
-        if visibility.ndim == 3 and visibility.shape[-1] == 1:
-            visibility = visibility[..., 0]  # -> (T, K)
 
-        return RawModelOutputs(
-            keypoints=tracks,
-            keypoint_features={"visibility": visibility},
-        )
+@register_backbone(ct3_online)
+class Cotracker3Online(Cotracker3):
+    name = ct3_online
+    hub_entry = "cotracker3_online"
+    weights = COTRACKER3_ONLINE_WEIGHTS
+    info_warning = False
+    info_text = (
+        "Cotracker 3 online: tracks in sliding windows of 16 frames, "
+        "so memory does not grow with the number of frames.<br>"
+        "Slightly less accurate than offline through occlusions, since each window only sees past frames.<br><br>"
+        "Downloads 102 MB of weights on first use.<br><br>" + _COTRACKER_INFO
+    )
 
-    def _process_step(self, window_frames, is_first_step, queries):
-        """
-        Internal helper for chunked processing.
-        """
+    def run(self, inputs: TrackingModelInputs, progress_callback, stop_callback) -> RawModelOutputs:
         import torch
 
-        video_chunk = (
-            torch.tensor(np.stack(window_frames[-self.model.step * 2 :]), device=self.device)
-            .float()
-            .permute(0, 3, 1, 2)[None]
-        )  # (1, T, 3, H, W)
-        logger.debug(f"Video chunk shape: {video_chunk.shape}, Queries shape: {queries.shape}")
-        return self.model(
-            video_chunk,
-            is_first_step=is_first_step,
-            queries=queries[None],
-            add_support_grid=True,
-        )
+        if stop_callback():
+            return None
+
+        video = np.asarray(inputs.video)
+        total_frames = int(video.shape[0])
+        step = int(self.model.step)
+        padded_frames = max(2 * step, -(-total_frames // step) * step)  # full windows only, trimmed after
+        if padded_frames > total_frames:
+            video = np.concatenate([video, np.repeat(video[-1:], padded_frames - total_frames, axis=0)])
+
+        def window(start: int):
+            chunk = np.ascontiguousarray(video[start : start + 2 * step])
+            return torch.from_numpy(chunk).to(self.device).float().permute(0, 3, 1, 2)[None]  # (1, T, C, H, W)
+
+        queries = torch.from_numpy(inputs.keypoints).to(self.device).float()[None]  # (1, K, 3)
+        progress_callback(0, total_frames)
+
+        pred_tracks = pred_visibility = None
+        with torch.inference_mode():
+            self.model(video_chunk=window(0), is_first_step=True, queries=queries, add_support_grid=True)
+            for start in range(0, len(video) - step, step):
+                if stop_callback():
+                    return None
+                pred_tracks, pred_visibility = self.model(video_chunk=window(start), add_support_grid=True)
+                progress_callback(min(start + 2 * step, total_frames), total_frames)
+
+        if pred_tracks is None or pred_tracks.shape[1] < total_frames:
+            raise RuntimeError("CoTracker online returned fewer frames than the provided clip.")
+
+        return _raw_outputs(pred_tracks[:, :total_frames], pred_visibility[:, :total_frames])
+
+
+def _raw_outputs(pred_tracks, pred_visibility) -> RawModelOutputs:
+    tracks = pred_tracks.detach().cpu().numpy()
+    visibility = pred_visibility.detach().cpu().numpy()
+
+    # Normalize shapes: tracks (1, T, K, 2) -> (T, K, 2); visibility (1, T, K) or (1, T, K, 1) -> (T, K)
+    if tracks.ndim == 4 and tracks.shape[0] == 1:
+        tracks = tracks[0]
+    visibility = visibility.reshape(tracks.shape[:2])
+
+    return RawModelOutputs(
+        keypoints=tracks,
+        keypoint_features={"visibility": visibility},
+    )
