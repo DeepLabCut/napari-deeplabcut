@@ -37,7 +37,9 @@ def _get_tracking_controls(viewer: napari.Viewer) -> TrackingControls:
 
 @pytest.fixture
 def patch_tracking_side_effects(monkeypatch):
-    """Disable plugin hooks that assume full DLC metadata / plot state."""
+    """Disable plugin hooks that assume full DLC metadata / plot state, and treat tracker weights as cached."""
+    for entry in AVAILABLE_TRACKERS.values():
+        monkeypatch.setattr(entry["class"], "pending_download", classmethod(lambda cls: None))
     monkeypatch.setattr(
         "napari_deeplabcut._widgets.KeypointControls.on_insert",
         lambda *args, **kwargs: None,
