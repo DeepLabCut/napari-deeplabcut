@@ -463,6 +463,48 @@ def test_bothway_backward_is_connected_single_shot(tracking_env, qtbot):
     assert len(captured) == 2
 
 
+def test_bothway_cancelled_download_does_not_queue_backward(tracking_env, monkeypatch, qtbot):
+    viewer, tc, _video_layer, points_layer = tracking_env
+    _stub_worker_start(tc)
+    _put_all_points_on_frame(points_layer, 3)
+    _set_current_tracking_frame(tc, viewer, 3)
+    tc._forward_spinbox_absolute.setValue(6)
+    tc._backward_spinbox_absolute.setValue(0)
+    tracker_cls = AVAILABLE_TRACKERS[tc._tracking_method_combo.currentText()]["class"]
+    monkeypatch.setattr(tracker_cls, "pending_download", classmethod(lambda cls: "Downloads weights."))
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Cancel)
+
+    captured = _capture_tracking_requests(tc)
+    tc.track_bothway()
+    assert captured == []
+
+    monkeypatch.setattr(tracker_cls, "pending_download", classmethod(lambda cls: None))
+    tc.track_forward()
+    tc.trackedKeypointsAdded.emit()
+    qtbot.wait(20)
+
+    assert [twd.backward_tracking for twd in captured] == [False]
+
+
+def test_bothway_stopped_forward_does_not_queue_backward(tracking_env, qtbot):
+    viewer, tc, _video_layer, points_layer = tracking_env
+    _stub_worker_start(tc)
+    _put_all_points_on_frame(points_layer, 3)
+    _set_current_tracking_frame(tc, viewer, 3)
+    tc._forward_spinbox_absolute.setValue(6)
+    tc._backward_spinbox_absolute.setValue(0)
+
+    captured = _capture_tracking_requests(tc)
+    tc.track_bothway()
+    tc.tracking_stopped()
+
+    tc.track_forward()
+    tc.trackedKeypointsAdded.emit()
+    qtbot.wait(20)
+
+    assert [twd.backward_tracking for twd in captured] == [False, False]
+
+
 # -----------------------------------------------------------------------------
 # Widget logic tests that still benefit from real controls, but avoid click paths
 # -----------------------------------------------------------------------------

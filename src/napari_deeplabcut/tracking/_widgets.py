@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 from magicgui.widgets import ComboBox, create_widget
 from napari.layers import Image, Points
-from qtpy.QtCore import Qt, Signal, Slot
+from qtpy.QtCore import QMetaObject, QObject, Qt, Signal, Slot
 from qtpy.QtGui import QIcon
 from qtpy.QtWidgets import (
     QApplication,
@@ -142,6 +142,7 @@ class TrackingControls(ViewerSingletonWidget):
         self.is_tracking = False
         self.worker_started = False
         self.worker: TrackingWorker | None = None
+        self._pending_backward = QMetaObject.Connection()
 
         # Reference to the keypoint control widget.
         # this gets assigned after the user requests tracking for the first time.
@@ -585,16 +586,17 @@ class TrackingControls(ViewerSingletonWidget):
     @Slot()
     def tracking_stopped(self):
         self.is_tracking = False
+        self._cancel_pending_backward()
         self._tracking_progress_bar.setValue(self._tracking_progress_bar.maximum())
         self._tracking_progress_bar.setFormat("%p% Stopped")
 
     @Slot()
-    def track_forward(self):
+    def track_forward(self) -> bool:
         ref_frame_idx: int = self._reference_spinbox.value()
         forward_frame_idx: int = self._forward_spinbox_absolute.value()
         if forward_frame_idx <= ref_frame_idx:
-            return
-        self.track(
+            return False
+        return self.track(
             (ref_frame_idx, forward_frame_idx + 1),
             ref_frame_idx,
             backward_tracking=False,
@@ -646,10 +648,16 @@ class TrackingControls(ViewerSingletonWidget):
             self.track_backward()
             return
 
-        self.track_forward()
-        self.trackedKeypointsAdded.connect(self.track_backward, type=Qt.ConnectionType.SingleShotConnection)
+        if self.track_forward():
+            self._cancel_pending_backward()
+            self._pending_backward = self.trackedKeypointsAdded.connect(
+                self.track_backward, type=Qt.ConnectionType.SingleShotConnection
+            )
 
-    def track(self, keypoint_range: tuple[int, int], ref_frame_idx, backward_tracking=False):
+    def _cancel_pending_backward(self) -> None:
+        QObject.disconnect(self._pending_backward)
+
+    def track(self, keypoint_range: tuple[int, int], ref_frame_idx, backward_tracking=False) -> bool:
         if not self.worker_started:
             self._start_worker()
 
@@ -657,21 +665,21 @@ class TrackingControls(ViewerSingletonWidget):
             self.keypoint_widget = KeypointControls.get_existing(self._viewer)
 
         if self.is_tracking:
-            return
+            return False
 
         if self.video_layer is None:
             logger.warning("No video layer selected.")
-            return
+            return False
 
         if self.keypoint_layer is None:
             logger.warning("No keypoint layer selected.")
-            return
+            return False
 
         tracker_cls = AVAILABLE_TRACKERS[self._tracking_method_combo.currentText()]["class"]
         error = tracker_cls.requirement_error()
         if error:
             napari.utils.notifications.show_warning(error)
-            return
+            return False
         download = tracker_cls.pending_download()
         if download:
             answer = QMessageBox.question(
@@ -682,7 +690,7 @@ class TrackingControls(ViewerSingletonWidget):
                 QMessageBox.Cancel,
             )
             if answer != QMessageBox.Ok:
-                return
+                return False
 
         self._tracking_progress_bar.setFormat("%p%")
 
@@ -696,7 +704,7 @@ class TrackingControls(ViewerSingletonWidget):
         except ValueError as e:
             logger.warning(str(e))
             napari.utils.notifications.show_warning(str(e))
-            return
+            return False
 
         tracking_data = TrackingWorkerData(
             tracker_name=self._tracking_method_combo.currentText(),
@@ -708,6 +716,7 @@ class TrackingControls(ViewerSingletonWidget):
             reference_frame_index=int(ref_frame_idx),
         )
         self.trackingRequested.emit(tracking_data)
+        return True
 
     def _select_keypoint_combo_layer(self, layer: Points, *, restore_step: tuple[int, ...] | None = None) -> None:
         """
