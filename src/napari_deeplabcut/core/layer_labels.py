@@ -11,7 +11,7 @@ import logging
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 from dlccore.io.labeled_data import (
@@ -145,6 +145,10 @@ def without_likelihood(labels: LabeledData) -> LabeledData:
 # Temporary, until dlccore models rows that are frame numbers (video pose outputs) or bare image names (legacy files):
 # such a row stands in dlccore as the frame ("", "", "<row>"). Delete with the strict xfails
 # test_dlccore_models_frame_number_rows and test_dlccore_models_image_name_rows.
+# How a table's rows stand in dlccore when they are not frame paths: frame numbers, or names (``stand_in_frame``).
+RowStandIn = Literal["numbers", "names"]
+
+
 def stand_in_frame(row: object) -> FramePath:
     """The frame standing in for a row that is not a frame path."""
 

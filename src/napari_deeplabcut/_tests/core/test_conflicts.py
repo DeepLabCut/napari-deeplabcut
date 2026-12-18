@@ -5,10 +5,12 @@ from types import SimpleNamespace
 
 import pandas as pd
 import pytest
+from dlccore.io.labeled_data import WideHeader
 
 import napari_deeplabcut.core.conflicts as conflicts_mod
 from napari_deeplabcut.config.models import AnnotationKind, DLCProjectContext
 from napari_deeplabcut.core.errors import AmbiguousSaveError, MissingProvenanceError
+from napari_deeplabcut.core.label_merge import Rows
 
 from ..conftest import make_descriptor
 
@@ -43,10 +45,10 @@ def _stub_validation_pipeline(
     stub_existing_table=True,
 ):
     """
-    Stub schema validation + parse_points_metadata + save-table construction.
+    Stub schema validation + parse_points_metadata + the save's labels and the file's.
 
     This keeps tests focused on the routing/conflict logic rather than on
-    pydantic/schema correctness or save-scope tables, which are tested elsewhere.
+    pydantic/schema correctness or merging labels, which are tested elsewhere (test_label_merge).
     """
     if attrs_obj is None:
         attrs_obj = SimpleNamespace(
@@ -71,18 +73,20 @@ def _stub_validation_pipeline(
 
     seen = {}
 
-    def fake_layer_save_table(data, metadata, properties, *, descriptor, header=None):
-        seen["layer_save_table"] = (data, metadata, properties, descriptor)
-        return completed_df
+    def fake_layer_save_labels(data, metadata, properties, *, descriptor):
+        seen["layer_save_labels"] = (data, metadata, properties, descriptor)
+        return completed_df, None
 
-    def fake_existing_save_table(path, *, columns):
-        seen["existing_save_table"] = (Path(path), columns)
-        return old_df
+    def fake_read_labels_file(path):
+        seen["read_labels_file"] = Path(path)
+        return SimpleNamespace(rows=Rows(old_df))
 
+    # The stand-ins are not labels: keep them as they are.
+    monkeypatch.setattr(conflicts_mod, "without_likelihood", lambda labels: labels)
     if stub_save_table:
-        monkeypatch.setattr(conflicts_mod, "layer_save_table", fake_layer_save_table)
+        monkeypatch.setattr(conflicts_mod, "layer_save_labels", fake_layer_save_labels)
     if stub_existing_table:
-        monkeypatch.setattr(conflicts_mod, "existing_save_table", fake_existing_save_table)
+        monkeypatch.setattr(conflicts_mod, "read_labels_file", fake_read_labels_file)
 
     return SimpleNamespace(
         attrs_obj=attrs_obj,
@@ -225,20 +229,15 @@ def test_compute_overwrite_report_returns_report_for_existing_gt_file_with_confl
 
     seen = {}
 
-    def fake_keypoint_conflicts(df_old, df_new):
-        seen["keypoint_conflicts"] = (df_old, df_new)
-        return key_conflict
-
-    def fake_keypoint_deletions(df_old, df_new):
-        seen["keypoint_deletions"] = (df_old, df_new)
-        return deletion_conflict
+    def fake_keypoint_changes(old, new):
+        seen["keypoint_changes"] = (old.labels, new.labels)
+        return key_conflict, deletion_conflict
 
     def fake_build_report(conflicts, *, deletion_conflict, layer_name, destination_path):
         seen["build_report"] = (conflicts, deletion_conflict, layer_name, destination_path)
         return report
 
-    monkeypatch.setattr(conflicts_mod, "keypoint_conflicts", fake_keypoint_conflicts)
-    monkeypatch.setattr(conflicts_mod, "keypoint_deletions", fake_keypoint_deletions)
+    monkeypatch.setattr(conflicts_mod, "keypoint_changes", fake_keypoint_changes)
     monkeypatch.setattr(conflicts_mod, "build_overwrite_conflict_report", fake_build_report)
 
     data = [[0, 1, 2]]
@@ -249,19 +248,16 @@ def test_compute_overwrite_report_returns_report_for_existing_gt_file_with_confl
 
     assert result is report
 
-    saved_data, saved_meta, saved_properties, saved_descriptor = stub.seen["layer_save_table"]
+    saved_data, saved_meta, saved_properties, saved_descriptor = stub.seen["layer_save_labels"]
     assert saved_data is data
     assert saved_meta is pts_meta
     assert saved_properties is stub.attrs_obj.properties
     assert saved_descriptor.scorer == "target_scorer"
     assert not saved_descriptor.data_fields.has_likelihood
 
-    existing_path, existing_columns = stub.seen["existing_save_table"]
-    assert existing_path == out
-    assert existing_columns is completed_df.columns
+    assert stub.seen["read_labels_file"] == out
 
-    assert seen["keypoint_conflicts"] == (old_df, completed_df)
-    assert seen["keypoint_deletions"] == (old_df, completed_df)
+    assert seen["keypoint_changes"] == (old_df, completed_df)
     assert seen["build_report"] == (
         key_conflict,
         deletion_conflict,
@@ -291,8 +287,7 @@ def test_compute_overwrite_report_returns_none_when_report_has_no_conflicts(monk
         "resolve_output_path_from_metadata",
         lambda attributes: (str(out), None, AnnotationKind.GT),
     )
-    monkeypatch.setattr(conflicts_mod, "keypoint_conflicts", lambda df_old, df_new: "conflicts")
-    monkeypatch.setattr(conflicts_mod, "keypoint_deletions", lambda df_old, df_new: "deletions")
+    monkeypatch.setattr(conflicts_mod, "keypoint_changes", lambda old, new: ("conflicts", "deletions"))
     monkeypatch.setattr(
         conflicts_mod,
         "build_overwrite_conflict_report",
@@ -342,13 +337,12 @@ def test_compute_overwrite_report_falls_back_when_keyed_hdf_read_fails(monkeypat
 
     seen = {}
 
-    def fake_keypoint_conflicts(df_old, df_new):
-        seen["df_old"] = df_old
-        return "conflicts"
+    def fake_keypoint_changes(old, new):
+        seen["old"] = old.labels
+        return "conflicts", "deletions"
 
     monkeypatch.setattr(pd, "read_hdf", fake_read_hdf)
-    monkeypatch.setattr(conflicts_mod, "keypoint_conflicts", fake_keypoint_conflicts)
-    monkeypatch.setattr(conflicts_mod, "keypoint_deletions", lambda df_old, df_new: "deletions")
+    monkeypatch.setattr(conflicts_mod, "keypoint_changes", fake_keypoint_changes)
     monkeypatch.setattr(
         conflicts_mod,
         "build_overwrite_conflict_report",
@@ -361,9 +355,9 @@ def test_compute_overwrite_report_falls_back_when_keyed_hdf_read_fails(monkeypat
     )
 
     assert result is report
-    # Read twice, each time falling back through the keys: once for the header shape (save_header), once for the labels.
-    assert calls == [(out, "df_with_missing"), (out, "keypoints"), (out, None)] * 2
-    pd.testing.assert_frame_equal(seen["df_old"], table.astype("float32"))  # dlccore keeps x, y as float32
+    assert calls == [(out, "df_with_missing"), (out, "keypoints"), (out, None)]
+    stored = seen["old"].to_wide_df(header=WideHeader.THREE_LEVELS)
+    pd.testing.assert_frame_equal(stored, table.astype("float32"))  # dlccore keeps x, y as float32
 
 
 def test_compute_overwrite_report_passes_deletion_conflicts_to_report_builder(monkeypatch, tmp_path):
@@ -390,8 +384,7 @@ def test_compute_overwrite_report_passes_deletion_conflicts_to_report_builder(mo
         "resolve_output_path_from_metadata",
         lambda attributes: (str(out), None, AnnotationKind.GT),
     )
-    monkeypatch.setattr(conflicts_mod, "keypoint_conflicts", lambda df_old, df_new: key_conflict)
-    monkeypatch.setattr(conflicts_mod, "keypoint_deletions", lambda df_old, df_new: deletion_conflict)
+    monkeypatch.setattr(conflicts_mod, "keypoint_changes", lambda old, new: (key_conflict, deletion_conflict))
 
     seen = {}
 
@@ -469,20 +462,8 @@ def test_compute_overwrite_report_skips_deletions_for_machine_to_gt_promotion(
             AnnotationKind.MACHINE,
         ),
     )
-    monkeypatch.setattr(
-        conflicts_mod,
-        "keypoint_conflicts",
-        lambda df_old, df_new: key_conflict,
-    )
-
-    def fail_keypoint_deletions(*args, **kwargs):
-        pytest.fail("keypoint_deletions() must not be called for machine-to-GT promotion.")
-
-    monkeypatch.setattr(
-        conflicts_mod,
-        "keypoint_deletions",
-        fail_keypoint_deletions,
-    )
+    # A promotion never deletes: the deletions keypoint_changes finds must not reach the report.
+    monkeypatch.setattr(conflicts_mod, "keypoint_changes", lambda old, new: (key_conflict, "deletions"))
 
     seen = {}
 
@@ -564,20 +545,8 @@ def test_compute_overwrite_report_returns_none_for_disjoint_machine_to_gt_promot
             AnnotationKind.MACHINE,
         ),
     )
-    monkeypatch.setattr(
-        conflicts_mod,
-        "keypoint_conflicts",
-        lambda df_old, df_new: no_overwrites,
-    )
-
-    def fail_keypoint_deletions(*args, **kwargs):
-        pytest.fail("Disjoint machine promotion must not calculate GT deletions.")
-
-    monkeypatch.setattr(
-        conflicts_mod,
-        "keypoint_deletions",
-        fail_keypoint_deletions,
-    )
+    # Missing machine values are not deletions: whatever keypoint_changes finds, there are none to report.
+    monkeypatch.setattr(conflicts_mod, "keypoint_changes", lambda old, new: (no_overwrites, "deletions"))
 
     result = conflicts_mod.compute_overwrite_report_for_points_save(
         data=[[0, 1, 2]],
@@ -611,49 +580,59 @@ def test_compute_overwrite_report_raises_when_gt_fallback_has_no_root_and_no_dat
 
 def test_compute_overwrite_report_for_extracted_labels_row_returns_none_when_output_missing(tmp_path):
     out = tmp_path / "machinelabels-iter0.h5"
-    df_new = pd.DataFrame({"new": [1]})
 
-    result = conflicts_mod.compute_overwrite_report_for_extracted_labels_row(out, df_new)
+    result = conflicts_mod.compute_overwrite_report_for_extracted_labels_row(out, Rows("new"))
 
     assert result is None
+
+
+def _stub_extracted_file(monkeypatch, old):
+    """The machinelabels file holds ``old``; the extracted frame is put on its keypoints as it is."""
+    seen = {}
+
+    def fake_read_labels_file(path):
+        seen.setdefault("read_labels_file", []).append(Path(path))
+        return SimpleNamespace(rows=Rows(old))
+
+    monkeypatch.setattr(conflicts_mod, "read_labels_file", fake_read_labels_file)
+    monkeypatch.setattr(conflicts_mod, "on_keypoints_of", lambda labels, descriptor: labels)
+    monkeypatch.setattr(conflicts_mod, "Rows", lambda labels, rows=None: Rows(labels, rows))
+    return seen
+
+
+class _Labels(SimpleNamespace):
+    descriptor = "file descriptor"
 
 
 def test_compute_overwrite_report_for_extracted_labels_row_returns_report(monkeypatch, tmp_path):
     out = tmp_path / "machinelabels-iter0.h5"
     out.touch()
 
-    old_df = pd.DataFrame({"old": [1]})
-    df_new = pd.DataFrame({"new": [1]})
+    old, new = _Labels(name="old"), _Labels(name="new")
     key_conflict = object()
     report = SimpleNamespace(has_conflicts=True)
+    seen = _stub_extracted_file(monkeypatch, old)
 
-    seen = {}
-
-    def fake_read_hdf(path, key=None):
-        seen.setdefault("read_hdf_calls", []).append((Path(path), key))
-        return old_df
-
-    def fake_keypoint_conflicts(df_old, df_new_arg):
-        seen["keypoint_conflicts"] = (df_old, df_new_arg)
-        return key_conflict
+    def fake_keypoint_changes(old_side, new_side):
+        seen["keypoint_changes"] = (old_side.labels, new_side.labels)
+        return key_conflict, "deletions"
 
     def fake_build_report(conflicts, *, layer_name, destination_path):
         seen["build_report"] = (conflicts, layer_name, destination_path)
         return report
 
-    monkeypatch.setattr(pd, "read_hdf", fake_read_hdf)
-    monkeypatch.setattr(conflicts_mod, "keypoint_conflicts", fake_keypoint_conflicts)
+    monkeypatch.setattr(conflicts_mod, "keypoint_changes", fake_keypoint_changes)
     monkeypatch.setattr(conflicts_mod, "build_overwrite_conflict_report", fake_build_report)
 
     result = conflicts_mod.compute_overwrite_report_for_extracted_labels_row(
         out,
-        df_new,
+        Rows(new),
         layer_name="extracted-row",
     )
 
     assert result is report
-    assert seen["read_hdf_calls"] == [(out, "df_with_missing")]
-    assert seen["keypoint_conflicts"] == (old_df, df_new)
+    assert seen["read_labels_file"] == [out]
+    assert seen["keypoint_changes"] == (old, new)
     assert seen["build_report"] == (key_conflict, "extracted-row", str(out))
 
 
@@ -664,12 +643,9 @@ def test_compute_overwrite_report_for_extracted_labels_row_returns_none_when_rep
     out = tmp_path / "machinelabels-iter0.h5"
     out.touch()
 
-    old_df = pd.DataFrame({"old": [1]})
-    df_new = pd.DataFrame({"new": [1]})
     report = SimpleNamespace(has_conflicts=False)
-
-    monkeypatch.setattr(pd, "read_hdf", lambda path, key=None: old_df)
-    monkeypatch.setattr(conflicts_mod, "keypoint_conflicts", lambda df_old, df_new_arg: "conflicts")
+    _stub_extracted_file(monkeypatch, _Labels(name="old"))
+    monkeypatch.setattr(conflicts_mod, "keypoint_changes", lambda old, new: ("conflicts", "deletions"))
     monkeypatch.setattr(
         conflicts_mod,
         "build_overwrite_conflict_report",
@@ -678,47 +654,8 @@ def test_compute_overwrite_report_for_extracted_labels_row_returns_none_when_rep
 
     result = conflicts_mod.compute_overwrite_report_for_extracted_labels_row(
         out,
-        df_new,
+        Rows(_Labels(name="new")),
         layer_name="extracted-row",
     )
 
     assert result is None
-
-
-def test_compute_overwrite_report_for_extracted_labels_row_falls_back_when_keyed_hdf_read_fails(
-    monkeypatch,
-    tmp_path,
-):
-    out = tmp_path / "machinelabels-iter0.h5"
-    out.touch()
-
-    old_df = pd.DataFrame({"old": [1]})
-    df_new = pd.DataFrame({"new": [1]})
-    report = SimpleNamespace(has_conflicts=True)
-    calls = []
-
-    def fake_read_hdf(path, key=None):
-        calls.append((Path(path), key))
-        if key == "df_with_missing":
-            raise ValueError("missing key")
-        return old_df
-
-    monkeypatch.setattr(pd, "read_hdf", fake_read_hdf)
-    monkeypatch.setattr(conflicts_mod, "keypoint_conflicts", lambda df_old, df_new_arg: "conflicts")
-    monkeypatch.setattr(
-        conflicts_mod,
-        "build_overwrite_conflict_report",
-        lambda conflicts, *, layer_name, destination_path: report,
-    )
-
-    result = conflicts_mod.compute_overwrite_report_for_extracted_labels_row(
-        out,
-        df_new,
-        layer_name="extracted-row",
-    )
-
-    assert result is report
-    assert calls == [
-        (out, "df_with_missing"),
-        (out, None),
-    ]

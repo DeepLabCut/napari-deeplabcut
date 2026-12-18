@@ -3,23 +3,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pandas as pd
-
 from napari_deeplabcut.config.models import AnnotationKind, OverwriteConflictReport, PointsMetadata
 from napari_deeplabcut.core import schemas as dlc_schemas
-from napari_deeplabcut.core.dataframes import (
-    build_overwrite_conflict_report,
-    keypoint_conflicts,
-    keypoint_deletions,
-)
+from napari_deeplabcut.core.dataframes import build_overwrite_conflict_report
 from napari_deeplabcut.core.errors import AmbiguousSaveError, MissingProvenanceError
-from napari_deeplabcut.core.io import (
-    DLC_CANONICAL_H5_KEY,
-    existing_save_table,
-    layer_save_table,
-    save_descriptor,
-    save_header,
-)
+from napari_deeplabcut.core.io import layer_save_labels, read_labels_file, save_descriptor
+from napari_deeplabcut.core.label_merge import Rows, keypoint_changes, on_keypoints_of
+from napari_deeplabcut.core.layer_labels import without_likelihood
 from napari_deeplabcut.core.metadata import parse_points_metadata
 from napari_deeplabcut.core.project_paths import infer_dlc_project_from_points_meta
 from napari_deeplabcut.core.provenance import (
@@ -127,15 +117,13 @@ def compute_overwrite_report_for_points_save(
     if not out.exists():
         return None
 
-    df_new = layer_save_table(
-        data, pts_meta, attrs.properties, descriptor=descriptor, header=save_header(out, pts_meta, descriptor)
-    )
-    df_old = existing_save_table(out, columns=df_new.columns)
-
-    key_conflict = keypoint_conflicts(df_old, df_new)
+    existing = read_labels_file(out)
+    old = Rows(without_likelihood(existing.rows.labels), existing.rows.rows)
+    new = Rows(*layer_save_labels(data, pts_meta, attrs.properties, descriptor=descriptor))
+    key_conflict, deleted = keypoint_changes(old, new)
 
     nan_clears_existing = should_nan_clear_existing_for_save(source_kind=source_kind, destination_kind=destination_kind)
-    deletion_conflict = keypoint_deletions(df_old, df_new) if nan_clears_existing else None
+    deletion_conflict = deleted if nan_clears_existing else None
 
     report = build_overwrite_conflict_report(
         key_conflict,
@@ -149,21 +137,20 @@ def compute_overwrite_report_for_points_save(
 
 def compute_overwrite_report_for_extracted_labels_row(
     destination_path: str | Path,
-    df_new: pd.DataFrame,
+    new: Rows,
     *,
     layer_name: str | None = None,
 ) -> OverwriteConflictReport | None:
     """
-    Compute an overwrite-conflict report for a single extracted-frame labels row
+    Compute an overwrite-conflict report for a single extracted-frame's labels
     being merged into an existing machinelabels-iter0.h5 file.
 
     Parameters
     ----------
     destination_path:
         Existing or prospective machinelabels file.
-    df_new:
-        A one-row DLC-style dataframe for the extracted frame, indexed by the
-        canonical image path tuple.
+    new:
+        The extracted frame's labels, framed by the canonical image path.
     layer_name:
         Optional display name for the source layer in the dialog.
 
@@ -177,12 +164,10 @@ def compute_overwrite_report_for_extracted_labels_row(
     if not out.exists():
         return None
 
-    try:
-        df_old = pd.read_hdf(out, key=DLC_CANONICAL_H5_KEY)
-    except (KeyError, ValueError):
-        df_old = pd.read_hdf(out)
-
-    key_conflict = keypoint_conflicts(df_old, df_new)
+    old = read_labels_file(out).rows
+    # The file keeps its keypoints (ui.cropping writes the merge on them).
+    new = Rows(on_keypoints_of(new.labels, old.labels.descriptor), new.rows)
+    key_conflict, _ = keypoint_changes(old, new)
 
     report = build_overwrite_conflict_report(
         key_conflict,

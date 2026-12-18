@@ -27,10 +27,11 @@ import json
 import logging
 import os
 from collections.abc import Callable
+from dataclasses import dataclass
 from glob import has_magic
 from importlib import resources
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 import cv2
 import dask.array as da
@@ -51,10 +52,11 @@ from napari_deeplabcut.config.settings import (
 )
 from napari_deeplabcut.config.supported_files import SUPPORTED_IMAGES, SUPPORTED_VIDEOS
 from napari_deeplabcut.core import schemas as dlc_schemas
-from napari_deeplabcut.core.dataframes import merge_save_df
 from napari_deeplabcut.core.errors import AmbiguousSaveError, MissingProvenanceError
+from napari_deeplabcut.core.label_merge import Rows, in_frame_order, merged
 from napari_deeplabcut.core.layer_keypoints import descriptor_from_config, layer_id
 from napari_deeplabcut.core.layer_labels import (
+    RowStandIn,
     frame_path,
     human_labels_descriptor,
     layer_arrays,
@@ -167,12 +169,6 @@ def _read_hdf_any_key(file: Path) -> pd.DataFrame:
     return pd.read_hdf(file)  # Let pandas guess instead
 
 
-# How a table's rows stand in dlccore when they are not frame paths: frame numbers, or names (``stand_in_frame``).
-# Temporary: delete with the strict xfails test_dlccore_models_frame_number_rows and
-# test_dlccore_models_image_name_rows.
-RowStandIn = Literal["numbers", "names"]
-
-
 def _points_layer(labels: LabeledData, *, colormap: str, rows: RowStandIn | None) -> tuple[np.ndarray, dict]:
     """Points ``[frame, y, x]`` of the labeled keypoints, and the layer's properties.
 
@@ -269,14 +265,30 @@ def layer_header(
     return WideHeader.THREE_LEVELS
 
 
-def save_header(out: Path, metadata: PointsMetadata, descriptor: LabeledDataDescriptor) -> WideHeader:
-    """The header a save writes to ``out``: an existing file keeps its own, otherwise the layer's (``layer_header``)."""
-    if out.exists():
-        try:
-            return stored_header(_read_hdf_any_key(out))
-        except Exception:
-            logger.debug("Could not read the header of %s; using the layer's.", out, exc_info=True)
-    return layer_header(metadata, descriptor, near=out)
+@dataclass(frozen=True)
+class LabelsFile:
+    """A labels file's labels (``Rows``) and the header shape it is stored with."""
+
+    rows: Rows
+    header: WideHeader
+
+
+def read_labels_file(path: Path) -> LabelsFile:
+    """Read a labels file once: its labels, and its header shape, which a save into it keeps.
+
+    Raises
+    ------
+    ValueError
+        If dlccore has no labels model for the file (``_labels_of_table``).
+    """
+    table = _read_hdf_any_key(path)
+    labels, rows = _labels_of_table(table)
+    return LabelsFile(Rows(labels, rows), stored_header(table))
+
+
+def table_of(side: Rows, header: WideHeader) -> pd.DataFrame:
+    """The labels as DeepLabCut's wide table with ``header``, rows as they stand in."""
+    return _table_of_labels(side.labels, rows=side.rows, header=header)
 
 
 def _table_of_labels(labels: LabeledData, *, rows: RowStandIn | None, header: WideHeader) -> pd.DataFrame:
@@ -396,12 +408,24 @@ def form_df(
         If the metadata holds no descriptor, or a point names no keypoint of it.
     """
     pts_meta = parse_points_metadata(layer_metadata or {}, drop_descriptor=False)
-    if pts_meta.descriptor is None:
+    side = layer_rows(points_data, pts_meta, layer_properties)
+    return table_of(side, layer_header(pts_meta, side.labels.descriptor))
+
+
+def layer_rows(points_data, metadata: PointsMetadata, properties: dict | None) -> Rows:
+    """The layer's points as labels on its descriptor, a frame per layer frame; see ``form_df``.
+
+    Raises
+    ------
+    ValueError
+        If the metadata holds no descriptor, or a point names no keypoint of it (``layer_arrays``).
+    """
+    if metadata.descriptor is None:
         raise ValueError("Layer metadata must include the layer's descriptor to form its table.")
     labels, rows = _layer_labels(
-        points_data, layer_properties or {}, descriptor=pts_meta.descriptor, paths=pts_meta.paths or []
+        points_data, properties or {}, descriptor=metadata.descriptor, paths=metadata.paths or []
     )
-    return _table_of_labels(labels, rows=rows, header=layer_header(pts_meta, labels.descriptor))
+    return Rows(labels, rows)
 
 
 def save_descriptor(metadata: PointsMetadata, *, scorer: str | None) -> LabeledDataDescriptor:
@@ -441,7 +465,7 @@ def layer_save_table(
     """The table a save writes for the layer: a row per layer frame, a column value per keypoint of ``descriptor``.
 
     A deleted point is NaN within the save's scope. Rows keep their form as in ``form_df``. The header is ``header``,
-    or by default the layer's (``layer_header``); a save passes ``save_header``'s.
+    or by default the layer's (``layer_header``).
 
     Raises
     ------
@@ -450,25 +474,6 @@ def layer_save_table(
     """
     labels, rows = layer_save_labels(data, metadata, properties, descriptor=descriptor)
     return _table_of_labels(labels, rows=rows, header=header or layer_header(metadata, descriptor))
-
-
-def existing_save_table(path: Path, *, columns: pd.MultiIndex) -> pd.DataFrame:
-    """The labels in ``path`` as the table a save merges into: coordinates only, on the layer's ``columns``.
-
-    Raises
-    ------
-    ValueError
-        If dlccore has no labels model for the file, or the file and ``columns`` disagree on naming individuals.
-    """
-    table = _read_hdf_any_key(path)
-    labels, rows = _labels_of_table(table)
-    existing = _table_of_labels(without_likelihood(labels), rows=rows, header=stored_header(table))
-    if existing.columns.nlevels != columns.nlevels:
-        raise ValueError(
-            f"{path} and the layer disagree on naming individuals; a single-animal and a multi-animal table "
-            "cannot be merged."
-        )
-    return existing.reindex(columns=columns)
 
 
 def _atomic_to_hdf(df: pd.DataFrame, out_path: Path, key: str = DLC_CANONICAL_H5_KEY) -> None:
@@ -510,7 +515,7 @@ def write_hdf(path: str, data, attributes: dict) -> list[str]:
     out_path, target_scorer, source_kind = resolve_output_path_from_metadata(attributes)
 
     descriptor = save_descriptor(pts_meta, scorer=target_scorer)
-    new_labels, new_rows = layer_save_labels(data, pts_meta, attrs.properties, descriptor=descriptor)
+    new = Rows(*layer_save_labels(data, pts_meta, attrs.properties, descriptor=descriptor))
 
     # Never write back to machine sources without an explicit promotion target
     if not out_path and source_kind == AnnotationKind.MACHINE:
@@ -553,8 +558,9 @@ def write_hdf(path: str, data, attributes: dict) -> list[str]:
     else:
         out = Path(out_path)
 
-    header = save_header(out, pts_meta, descriptor)
-    df_new = _table_of_labels(new_labels, rows=new_rows, header=header)
+    # An existing file keeps its header shape; a new one takes the layer's.
+    existing = read_labels_file(out) if out.exists() else None
+    header = existing.header if existing is not None else layer_header(pts_meta, descriptor, near=out)
 
     # Determine destination kind (promotion writes to GT target)
     has_save_target = pts_meta.save_target is not None
@@ -564,28 +570,26 @@ def write_hdf(path: str, data, attributes: dict) -> list[str]:
         else ((pts_meta.io.kind if pts_meta.io is not None else None) or AnnotationKind.GT)
     )
 
-    # Merge-on-save for GT
-    if destination_kind == AnnotationKind.GT and out.exists():
-        df_old = existing_save_table(out, columns=df_new.columns)
+    # Merge-on-save for GT, on dlccore's labels (label_merge)
+    if destination_kind == AnnotationKind.GT and existing is not None:
         nan_clears_existing = should_nan_clear_existing_for_save(
             source_kind=source_kind,
             destination_kind=destination_kind,
         )
+        old = Rows(without_likelihood(existing.rows.labels), existing.rows.rows)
         logger.debug(
-            "Merging save dataframe source_kind=%s destination_kind=%s nan_clears_existing=%s old_rows=%d new_rows=%d",
+            "Merging save labels source_kind=%s destination_kind=%s nan_clears_existing=%s old_frames=%d new_frames=%d",
             source_kind,
             destination_kind,
             nan_clears_existing,
-            len(df_old.index),
-            len(df_new.index),
+            len(old.labels.frames),
+            len(new.labels.frames),
         )
-        df_out = merge_save_df(df_old, df_new, nan_clears_existing=nan_clears_existing)
+        result = merged(old, new, nan_clears_existing=nan_clears_existing)
     else:
-        df_out = df_new
+        result = in_frame_order(new)
 
-    # dlccore checks the merged table and lays it out: rows sorted, columns in the descriptor's order.
-    labels, rows = _labels_of_table(df_out.sort_index().reindex(columns=df_new.columns))
-    df_out = _table_of_labels(labels, rows=rows, header=header)
+    df_out = table_of(result, header)
 
     # Write .h5 and .csv
     try:

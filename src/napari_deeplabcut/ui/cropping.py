@@ -6,7 +6,6 @@ from math import ceil, floor
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 from napari.layers import Image, Points, Shapes
 from napari.utils.notifications import show_info, show_warning
 from pydantic import BaseModel, ConfigDict, field_validator
@@ -16,7 +15,8 @@ from qtpy.QtWidgets import QCheckBox, QGroupBox, QLabel, QMessageBox, QPushButto
 import napari_deeplabcut.core.io as io
 from napari_deeplabcut._writer import _write_image
 from napari_deeplabcut.core.conflicts import compute_overwrite_report_for_extracted_labels_row
-from napari_deeplabcut.core.dataframes import align_old_new, guarantee_multiindex_rows
+from napari_deeplabcut.core.label_merge import Rows, merged, on_keypoints_of, with_frames
+from napari_deeplabcut.core.metadata import parse_points_metadata
 from napari_deeplabcut.core.project_paths import (
     canonicalize_path,
     infer_dlc_project,
@@ -663,37 +663,32 @@ def plan_frame_extraction(
     )
 
 
-def _build_extracted_frame_labels_df(plan: FrameExtractionPlan) -> tuple[pd.DataFrame | None, str | None]:
+def _build_extracted_frame_labels(plan: FrameExtractionPlan) -> tuple[Rows | None, str | None]:
     """
-    Build the one-row labels dataframe corresponding to the extracted frame.
+    Build the labels of the extracted frame, on dlccore's model.
 
     Returns
     -------
-    (df, note)
-        df: one-row dataframe ready to merge into machinelabels-iter0.h5
+    (labels, note)
+        labels: the one frame's labels, framed by the extracted image's canonical path, ready to merge into
+            machinelabels-iter0.h5
         note: optional non-fatal message if labels cannot be built for this frame
     """
     if plan.points_layer is None or plan.labels_path is None:
         return None, None
 
-    df = io.form_df(
-        plan.points_layer.data,
-        layer_metadata=plan.points_layer.metadata,
-        layer_properties=plan.points_layer.properties,
-    )
+    metadata = parse_points_metadata(plan.points_layer.metadata or {}, drop_descriptor=False)
+    layer = io.layer_rows(plan.points_layer.data, metadata, plan.points_layer.properties)
 
-    if plan.frame_index >= len(df):
+    if plan.frame_index >= len(layer.labels.frames):
         return None, (
             "Frame image was extracted, "
             "but labels were skipped because the points layer did not contain the current frame."
         )
 
-    df = df.iloc[plan.frame_index : plan.frame_index + 1]
-
-    canon = canonicalize_path(plan.output_path, 3)
-    df.index = pd.MultiIndex.from_tuples([tuple(canon.split("/"))])
-
-    return df, None
+    frame = layer.labels.select_frames(positions=[plan.frame_index])
+    canon = tuple(canonicalize_path(plan.output_path, 3).split("/"))
+    return Rows(with_frames(frame, (canon,))), None
 
 
 def compute_extracted_labels_overwrite_report(
@@ -711,13 +706,13 @@ def compute_extracted_labels_overwrite_report(
     if not plan.export_labels or plan.points_layer is None or plan.labels_path is None:
         return None, None
 
-    df_new, note = _build_extracted_frame_labels_df(plan)
-    if df_new is None:
+    new, note = _build_extracted_frame_labels(plan)
+    if new is None:
         return None, note
 
     report = compute_overwrite_report_for_extracted_labels_row(
         plan.labels_path,
-        df_new,
+        new,
         layer_name=getattr(plan.points_layer, "name", None),
     )
     return report, note
@@ -746,25 +741,21 @@ def execute_frame_extraction(plan: FrameExtractionPlan) -> tuple[list[Path], str
     note = None
 
     if plan.export_labels and plan.points_layer is not None and plan.labels_path is not None:
-        df_new, note = _build_extracted_frame_labels_df(plan)
-        if df_new is None:
+        new, note = _build_extracted_frame_labels(plan)
+        if new is None:
             return written, note
 
         if plan.labels_path.is_file():
-            try:
-                df_prev = pd.read_hdf(plan.labels_path, key="df_with_missing")
-            except Exception:
-                df_prev = pd.read_hdf(plan.labels_path)
-
-            guarantee_multiindex_rows(df_prev)
-            df_prev, df_new = align_old_new(df_prev, df_new)
-            df_merged = pd.concat([df_prev, df_new])
-
-            # IMPORTANT:
-            # Keep the newly exported row when the frame already exists.
-            df_merged = df_merged[~df_merged.index.duplicated(keep="last")]
+            # The file keeps its keypoints and header shape; the exported frame replaces a stored one.
+            existing = io.read_labels_file(plan.labels_path)
+            new = Rows(on_keypoints_of(new.labels, existing.rows.labels.descriptor), new.rows)
+            result = merged(existing.rows, new, nan_clears_existing=True, require_overlap=False)
+            header = existing.header
         else:
-            df_merged = df_new
+            metadata = parse_points_metadata(plan.points_layer.metadata or {}, drop_descriptor=False)
+            result = new
+            header = io.layer_header(metadata, new.labels.descriptor, near=plan.labels_path)
+        df_merged = io.table_of(result, header)
 
         df_merged.to_hdf(plan.labels_path, key="df_with_missing")
         written.append(plan.labels_path)
