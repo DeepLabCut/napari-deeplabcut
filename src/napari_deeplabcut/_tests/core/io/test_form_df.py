@@ -3,6 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 import pytest
+from dlccore.io.labeled_data import WideHeader
 
 from napari_deeplabcut.config.models import PointsMetadata
 from napari_deeplabcut.core.io import form_df, layer_save_table, save_descriptor
@@ -95,6 +96,7 @@ def test_layer_save_table_expands_all_paths_and_keypoints_with_nan_for_missing()
         pts_meta,
         {"label": ["nose"], "id": ["animal1"]},
         descriptor=descriptor,
+        header=WideHeader.FOUR_LEVELS,  # one individual fits three levels; a multi-animal project's file has four
     )
 
     assert isinstance(out.index, pd.MultiIndex)
@@ -134,6 +136,7 @@ def test_layer_save_table_writes_human_labels_by_the_given_scorer():
         pts_meta,
         {"label": ["nose"], "id": ["animal1"], "likelihood": [0.7]},
         descriptor=save_descriptor(pts_meta, scorer="Jane"),
+        header=WideHeader.FOUR_LEVELS,
     )
 
     assert "likelihood" not in set(out.columns.get_level_values("coords").astype(str))

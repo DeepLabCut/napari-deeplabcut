@@ -2,8 +2,10 @@
 """A Points layer's keypoints: dlccore's descriptor, in the ``label`` and ``id`` properties napari displays.
 
 The descriptor is the layer's identity (``metadata["descriptor"]``). Each point names its keypoint by ``label``, the
-bodypart, and ``id``, the individual, or ``""`` where there is none: single-animal labels and unique bodyparts.
-Within one descriptor, ``(id, label)`` names one keypoint, since a unique bodypart is never also a bodypart.
+bodypart, and ``id``, the individual. The ``id`` is ``""`` for unique bodyparts, and for every point of labels with one
+individual: napari shows individuals only when there are several (``shows_individuals``), whatever that one is named.
+Within one descriptor, ``(id, label)`` names one keypoint, since a unique bodypart is never also a bodypart and ``""``
+is never an individual's name.
 """
 
 from __future__ import annotations
@@ -16,16 +18,24 @@ from dlccore.io.labeled_data import KeypointName, LabeledDataDescriptor
 NO_INDIVIDUAL = ""
 
 
-def layer_id(keypoint: KeypointName) -> str:
-    """The ``id`` property of a point on ``keypoint``."""
+def shows_individuals(descriptor: LabeledDataDescriptor) -> bool:
+    """Whether points are named, colored and chosen by individual: when the labels have several."""
 
-    return NO_INDIVIDUAL if keypoint.individual is None else keypoint.individual
+    return descriptor.n_individuals > 1
+
+
+def layer_id(keypoint: KeypointName, descriptor: LabeledDataDescriptor) -> str:
+    """The ``id`` property of a point on ``keypoint``, one of ``descriptor``'s keypoints."""
+
+    if keypoint.individual is None or not shows_individuals(descriptor):
+        return NO_INDIVIDUAL
+    return keypoint.individual
 
 
 def keypoint_pairs(descriptor: LabeledDataDescriptor) -> list[tuple[str, str]]:
     """``(id, label)`` of every keypoint, in the descriptor's order."""
 
-    return [(layer_id(k), k.bodypart) for k in descriptor.keypoints()]
+    return [(layer_id(k, descriptor), k.bodypart) for k in descriptor.keypoints()]
 
 
 def keypoint_positions(descriptor: LabeledDataDescriptor) -> dict[tuple[str, str], int]:
@@ -41,9 +51,15 @@ def label_names(descriptor: LabeledDataDescriptor) -> list[str]:
 
 
 def id_names(descriptor: LabeledDataDescriptor) -> list[str]:
-    """Every ``id`` a point can have, in order: the individuals, then ``""`` if some keypoint has none."""
+    """Every ``id`` a point can have, in order: the individuals shown, then ``""`` if some keypoint has none."""
 
-    return list(dict.fromkeys(layer_id(k) for k in descriptor.keypoints()))
+    return list(dict.fromkeys(layer_id(k, descriptor) for k in descriptor.keypoints()))
+
+
+def shown_individuals(descriptor: LabeledDataDescriptor) -> list[str]:
+    """The individuals points are named and colored by: all of them when there are several, otherwise none."""
+
+    return list(descriptor.individuals) if shows_individuals(descriptor) else []
 
 
 def descriptor_from_metadata(metadata: Mapping[str, Any] | None) -> LabeledDataDescriptor | None:

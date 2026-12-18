@@ -39,7 +39,7 @@ import pandas as pd
 import yaml
 from dask import delayed
 from dask_image.imread import imread
-from dlccore.io.labeled_data import LabeledData, LabeledDataDescriptor
+from dlccore.io.labeled_data import LabeledData, LabeledDataDescriptor, WideHeader
 from napari.types import LayerData
 from natsort import natsorted
 
@@ -125,6 +125,7 @@ def read_config(configname: str) -> list[LayerData]:
     layer_props["ndim"] = 3
     layer_props["property_choices"] = layer_props.pop("properties")
     layer_props["metadata"]["project"] = str(Path(configname).parent)
+    layer_props["metadata"]["wide_header"] = _config_header(config)
     layer_props["metadata"]["config_colormap"] = str(config.get("colormap", DEFAULT_SINGLE_ANIMAL_CMAP))
 
     conversion_tables = config.get("SuperAnimalConversionTables")
@@ -191,7 +192,7 @@ def _points_layer(labels: LabeledData, *, colormap: str, rows: RowStandIn | None
     layer_props = populate_keypoint_layer_properties(
         arrays.descriptor,
         labels=[keypoints[i].bodypart for i in k],
-        ids=[layer_id(keypoints[i]) for i in k],
+        ids=[layer_id(keypoints[i], arrays.descriptor) for i in k],
         likelihood=None if arrays.likelihood is None else arrays.likelihood[frame, k],
         paths=paths,
         colormap=colormap,
@@ -227,9 +228,60 @@ def _labels_of_table(table: pd.DataFrame) -> tuple[LabeledData, RowStandIn | Non
             raise model_error from None
 
 
-def _table_of_labels(labels: LabeledData, *, rows: RowStandIn | None) -> pd.DataFrame:
-    """The labels as a wide table, with the rows their frames stand in for."""
-    table = labels.to_wide_df()
+def stored_header(table: pd.DataFrame) -> WideHeader:
+    """The header a DeepLabCut wide table is stored with: four levels when it names individuals."""
+    return WideHeader.FOUR_LEVELS if "individuals" in table.columns.names else WideHeader.THREE_LEVELS
+
+
+# TEMPORARY, like PointsMetadata.wide_header: the header shape is chosen here only until single-animal labels are
+# always written with four levels (decision 16). Labels with one individual and no unique bodyparts fit both shapes,
+# so the shape comes from where the labels came from, never from the labels themselves.
+
+
+def _config_header(config: dict | None) -> WideHeader | None:
+    """The header shape a config's project kind gives, or None without one."""
+    if not isinstance(config, dict) or "multianimalproject" not in config:
+        return None
+    return WideHeader.FOUR_LEVELS if config["multianimalproject"] else WideHeader.THREE_LEVELS
+
+
+def layer_header(
+    metadata: PointsMetadata, descriptor: LabeledDataDescriptor, *, near: Path | None = None
+) -> WideHeader:
+    """The header shape of the layer's labels.
+
+    In order: the shape the layer recorded (``PointsMetadata.wide_header``: its file's, or its config's project kind);
+    the project kind of the config nearest ``near`` or the layer's root; four levels when three cannot hold the labels
+    (several individuals, or unique bodyparts); otherwise three, as a new file without a config (decision 15).
+    """
+    if metadata.wide_header is not None:
+        return WideHeader(metadata.wide_header)
+    start = near if near is not None else metadata.root
+    if start is not None:
+        try:
+            header = _config_header(load_config(find_nearest_config(start, max_levels=3)))
+        except Exception:
+            header = None
+        if header is not None:
+            return header
+    if descriptor.n_individuals > 1 or descriptor.unique_bodyparts:
+        return WideHeader.FOUR_LEVELS
+    return WideHeader.THREE_LEVELS
+
+
+def save_header(out: Path, metadata: PointsMetadata, descriptor: LabeledDataDescriptor) -> WideHeader:
+    """The header a save writes to ``out``: an existing file keeps its own, otherwise the layer's (``layer_header``)."""
+    if out.exists():
+        try:
+            return stored_header(_read_hdf_any_key(out))
+        except Exception:
+            logger.debug("Could not read the header of %s; using the layer's.", out, exc_info=True)
+    return layer_header(metadata, descriptor, near=out)
+
+
+def _table_of_labels(labels: LabeledData, *, rows: RowStandIn | None, header: WideHeader) -> pd.DataFrame:
+    """The labels as a wide table with ``header``, and the rows their frames stand in for."""
+    table = labels.to_wide_df(header=header)
     if rows == "numbers":
         table.index = pd.Index([int(stood_in_row(frame)) for frame in labels.frames])
     elif rows == "names":
@@ -303,6 +355,7 @@ def read_hdf_single(file: Path, *, kind: AnnotationKind | None = None) -> list[L
     layer_props["metadata"]["dataset_folder"] = resolve_dataset_folder(file.parent)
     layer_props["metadata"]["name"] = layer_props["name"]
     layer_props["metadata"]["config_colormap"] = config_colormap
+    layer_props["metadata"]["wide_header"] = stored_header(table)  # temporary: see PointsMetadata.wide_header
 
     # Attach provenance. If explicit kind provided, we store it directly.
     if kind is not None:
@@ -348,7 +401,7 @@ def form_df(
     labels, rows = _layer_labels(
         points_data, layer_properties or {}, descriptor=pts_meta.descriptor, paths=pts_meta.paths or []
     )
-    return _table_of_labels(labels, rows=rows)
+    return _table_of_labels(labels, rows=rows, header=layer_header(pts_meta, labels.descriptor))
 
 
 def save_descriptor(metadata: PointsMetadata, *, scorer: str | None) -> LabeledDataDescriptor:
@@ -364,18 +417,39 @@ def save_descriptor(metadata: PointsMetadata, *, scorer: str | None) -> LabeledD
     return human_labels_descriptor(metadata.descriptor, scorer=scorer)
 
 
-def layer_save_table(data, metadata: PointsMetadata, properties: dict, *, descriptor: LabeledDataDescriptor):
-    """The table a save writes for the layer: a row per layer frame, a column value per keypoint of ``descriptor``.
-
-    A deleted point is NaN within the save's scope. Rows keep their form as in ``form_df``.
+def layer_save_labels(
+    data, metadata: PointsMetadata, properties: dict, *, descriptor: LabeledDataDescriptor
+) -> tuple[LabeledData, RowStandIn | None]:
+    """The labels a save writes for the layer, and how their rows stand in; see ``layer_save_table``.
 
     Raises
     ------
     ValueError
         If the properties do not name each point (``layer_arrays``).
     """
-    labels, rows = _layer_labels(data, properties, descriptor=descriptor, paths=metadata.paths or [])
-    return _table_of_labels(labels, rows=rows)
+    return _layer_labels(data, properties, descriptor=descriptor, paths=metadata.paths or [])
+
+
+def layer_save_table(
+    data,
+    metadata: PointsMetadata,
+    properties: dict,
+    *,
+    descriptor: LabeledDataDescriptor,
+    header: WideHeader | None = None,
+):
+    """The table a save writes for the layer: a row per layer frame, a column value per keypoint of ``descriptor``.
+
+    A deleted point is NaN within the save's scope. Rows keep their form as in ``form_df``. The header is ``header``,
+    or by default the layer's (``layer_header``); a save passes ``save_header``'s.
+
+    Raises
+    ------
+    ValueError
+        If the properties do not name each point (``layer_arrays``), or the labels do not fit ``header``.
+    """
+    labels, rows = layer_save_labels(data, metadata, properties, descriptor=descriptor)
+    return _table_of_labels(labels, rows=rows, header=header or layer_header(metadata, descriptor))
 
 
 def existing_save_table(path: Path, *, columns: pd.MultiIndex) -> pd.DataFrame:
@@ -386,8 +460,9 @@ def existing_save_table(path: Path, *, columns: pd.MultiIndex) -> pd.DataFrame:
     ValueError
         If dlccore has no labels model for the file, or the file and ``columns`` disagree on naming individuals.
     """
-    labels, rows = _labels_of_table(_read_hdf_any_key(path))
-    existing = _table_of_labels(without_likelihood(labels), rows=rows)
+    table = _read_hdf_any_key(path)
+    labels, rows = _labels_of_table(table)
+    existing = _table_of_labels(without_likelihood(labels), rows=rows, header=stored_header(table))
     if existing.columns.nlevels != columns.nlevels:
         raise ValueError(
             f"{path} and the layer disagree on naming individuals; a single-animal and a multi-animal table "
@@ -435,7 +510,7 @@ def write_hdf(path: str, data, attributes: dict) -> list[str]:
     out_path, target_scorer, source_kind = resolve_output_path_from_metadata(attributes)
 
     descriptor = save_descriptor(pts_meta, scorer=target_scorer)
-    df_new = layer_save_table(data, pts_meta, attrs.properties, descriptor=descriptor)
+    new_labels, new_rows = layer_save_labels(data, pts_meta, attrs.properties, descriptor=descriptor)
 
     # Never write back to machine sources without an explicit promotion target
     if not out_path and source_kind == AnnotationKind.MACHINE:
@@ -478,6 +553,9 @@ def write_hdf(path: str, data, attributes: dict) -> list[str]:
     else:
         out = Path(out_path)
 
+    header = save_header(out, pts_meta, descriptor)
+    df_new = _table_of_labels(new_labels, rows=new_rows, header=header)
+
     # Determine destination kind (promotion writes to GT target)
     has_save_target = pts_meta.save_target is not None
     destination_kind = (
@@ -507,7 +585,7 @@ def write_hdf(path: str, data, attributes: dict) -> list[str]:
 
     # dlccore checks the merged table and lays it out: rows sorted, columns in the descriptor's order.
     labels, rows = _labels_of_table(df_out.sort_index().reindex(columns=df_new.columns))
-    df_out = _table_of_labels(labels, rows=rows)
+    df_out = _table_of_labels(labels, rows=rows, header=header)
 
     # Write .h5 and .csv
     try:

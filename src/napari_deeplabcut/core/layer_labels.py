@@ -56,7 +56,7 @@ def layer_arrays(
 
     The likelihood comes from the ``likelihood`` property when the descriptor stores one. A keypoint with two points
     on one frame keeps the last. A point on a keypoint the descriptor does not have is left out, as when the config
-    drops a bodypart.
+    drops a bodypart. A point may name its individual even where the layer shows none (labels with one individual).
 
     Raises:
         ValueError: If the ``label`` or ``id`` property does not have one value per point, or a point is on a frame
@@ -72,6 +72,12 @@ def layer_arrays(
             raise ValueError(f"The {name!r} property has {len(values)} values for {len(points)} points.")
     positions = keypoint_positions(descriptor)
     shape = (len(frames), len(positions))
+    # The individual's own name names its keypoint too: never "", so never another keypoint's (id, label).
+    positions |= {
+        (keypoint.individual, keypoint.bodypart): k
+        for k, keypoint in enumerate(descriptor.keypoints())
+        if keypoint.individual is not None
+    }
 
     keys = [(_layer_id(i), str(label)) for i, label in zip(ids, labels, strict=True)]
     named = np.array([key in positions for key in keys], dtype=bool)

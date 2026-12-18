@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from dlccore.io.labeled_data import LabeledDataDescriptor
+from dlccore.io.labeled_data import LabeledDataDescriptor, WideHeader
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 # TODO @C-Achard: move to core/
@@ -257,6 +257,17 @@ class PointsMetadata(BaseModel):
 
     project: str | None = None
     descriptor: LabeledDataDescriptor | None = None
+    # TEMPORARY: remove once DeepLabCut reads labels through dlccore and single-animal labels are always written with
+    # four levels (dlccore's ``WideHeader``, decision 16). Until then the header shape cannot be told from the labels:
+    # one individual and no unique bodyparts fits both a single-animal file (three levels) and a multi-animal project's
+    # file with one animal (four levels), and DeepLabCut needs each kept. So the layer records the shape it came with.
+    wide_header: WideHeader | None = Field(
+        default=None,
+        description=(
+            "The header shape of the file this layer was read from, or the config's project kind for a config "
+            "layer; None when neither is known. Temporary, see the comment above."
+        ),
+    )
     io: IOProvenance | None = None
     save_target: IOProvenance | None = None
 

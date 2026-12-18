@@ -164,7 +164,7 @@ def test_ids_as_empty_pandas_series_does_not_crash_defaults_to_label(patch_color
 def test_ids_as_pandas_series_multi_animal_uses_id(patch_color_cycles):
     import pandas as pd
 
-    descriptor = _descriptor(bodyparts=("bp1",), individuals=("animal1",))
+    descriptor = _descriptor(bodyparts=("bp1",), individuals=("animal1", "animal2"))
     md = populate_keypoint_layer_properties(descriptor, labels=["bp1"], ids=pd.Series(["animal1"], name="individuals"))
     assert md["face_color"] == "id"
     assert md["text"] == "{id}–{label}"

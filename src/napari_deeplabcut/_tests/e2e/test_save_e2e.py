@@ -8,7 +8,7 @@ from dlccore.io.labeled_data import LabeledDataDescriptor
 from napari.layers import Points
 
 from napari_deeplabcut.core.io import _read_hdf_any_key
-from napari_deeplabcut.core.layer_keypoints import descriptor_from_metadata
+from napari_deeplabcut.core.layer_keypoints import descriptor_from_metadata, shows_individuals
 from napari_deeplabcut.core.layer_lifecycle import PlaceholderConfigAction
 
 from .utils import (
@@ -124,10 +124,10 @@ def test_single_animal_direct_h5_roundtrip_preserves_sa_format(
     store = keypoint_controls.get_layer_store(layer)
     assert store is not None
 
-    # Internal diagnostic: direct H5 read gives a single-animal descriptor (no individuals)
+    # Internal diagnostic: direct H5 read gives one individual, which the layer does not show
     descriptor = _descriptor_for_layer(layer)
-    assert not descriptor.multi_animal
-    assert descriptor.individuals == ()
+    assert descriptor.n_individuals == 1
+    assert not shows_individuals(descriptor)
 
     # Edit existing bodypart and save
     _set_or_add_bodypart_xy(layer, store, "bodypart1", x=101.0, y=202.0)

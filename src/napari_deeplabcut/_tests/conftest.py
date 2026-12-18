@@ -126,6 +126,10 @@ def only_deeplabcut_debug_logs():
             logger.setLevel(level)
 
 
+# dlccore reads a single-animal (three-level) file's one individual under this name (its DEFAULT_INDIVIDUAL).
+SINGLE_ANIMAL_INDIVIDUAL = "animal"
+
+
 def make_descriptor(
     bodyparts: tuple[str, ...] = ("bodypart1", "bodypart2"),
     individuals: tuple[str, ...] = (),
@@ -133,11 +137,12 @@ def make_descriptor(
     unique_bodyparts: tuple[str, ...] = (),
     with_likelihood: bool = False,
 ) -> LabeledDataDescriptor:
-    """A layer descriptor; single-animal when ``individuals`` is empty."""
+    """A layer descriptor; single-animal when ``individuals`` is empty: one individual, named as dlccore reads
+    single-animal (three-level) files."""
     return LabeledDataDescriptor(
         scorer=scorer,
         bodyparts=tuple(bodyparts),
-        individuals=tuple(individuals),
+        individuals=tuple(individuals) or (SINGLE_ANIMAL_INDIVIDUAL,),
         unique_bodyparts=tuple(unique_bodyparts),
         data_fields=KeypointDataFields.make_2d(with_likelihood=with_likelihood),
     )
@@ -291,19 +296,9 @@ def single_animal_store(
     viewer,
     fake_keypoints: pd.DataFrame,
 ) -> keypoints.KeypointStore:
-    # Keep only columns for one animal
+    # Keep only columns for one animal: a single-animal (three-level) table, scorer, bodyparts, coords.
+    # Not four levels with an empty individual, which dlccore refuses (an individual always has a name).
     df = fake_keypoints.xs("animal_0", level="individuals", axis=1)
-    # Now df has levels: scorer, bodyparts, coords
-    # Rebuild MultiIndex with an empty "individuals" level inserted
-    df.columns = pd.MultiIndex.from_product(
-        [
-            [df.columns.levels[0][0]],  # scorer
-            [""],  # single-animal: empty ID
-            df.columns.levels[1],  # bodyparts
-            df.columns.levels[2],  # coords
-        ],
-        names=["scorer", "individuals", "bodyparts", "coords"],
-    )
 
     path = tmp_path_factory.mktemp("folder") / "single_animal_data.h5"
     df.to_hdf(path, key="data")

@@ -141,6 +141,7 @@ def test_write_hdf_merge_prevents_machine_likelihood_from_leaking(tmp_path: Path
         [[10.0, 20.0]],
         index=pd.MultiIndex.from_tuples([FRAME_ROW]),
         columns=pd.MultiIndex.from_product([["John"], ["bp1"], ["x", "y"]], names=["scorer", "bodyparts", "coords"]),
+        dtype="float32",  # dlccore writes coordinates as float32
     )
     pd.testing.assert_frame_equal(df_out, expected, check_index_type=False)
 
@@ -172,3 +173,30 @@ def test_write_hdf_removes_likelihood_from_an_empty_layer(tmp_path: Path):
     df_out = pd.read_hdf(tmp_path / "CollectedData_John.h5", key="df_with_missing")
     assert df_out.isna().all().all()
     assert list(df_out.columns.get_level_values("coords")) == ["x", "y"]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason=(
+        "Single-animal labels are still written with three levels (decision 16: four once the latest DeepLabCut "
+        "release reads labels through dlccore). Until then a layer records the header shape it came with "
+        "(PointsMetadata.wide_header), because labels with one individual fit both shapes, and core.io chooses from "
+        "it (layer_header, save_header). When this passes, a new file always has four levels and an existing file "
+        "keeps its own: delete PointsMetadata.wide_header, layer_header and this marker."
+    ),
+)
+def test_a_new_file_of_single_animal_labels_has_four_levels(tmp_path: Path):
+    attrs = {
+        "metadata": {
+            "root": str(tmp_path),
+            "descriptor": make_descriptor(bodyparts=("bp1",), scorer="John"),
+            "paths": [FRAME],
+            "wide_header": "three_levels",  # as recorded when the layer was read from a single-animal file
+        },
+        "properties": {"label": ["bp1"], "id": [""]},
+    }
+
+    (written, _) = write_hdf("__dlc__.h5", np.array([[0.0, 20.0, 10.0]]), attrs)
+
+    assert "individuals" in pd.read_hdf(written, key="df_with_missing").columns.names

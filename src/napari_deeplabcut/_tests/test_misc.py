@@ -306,7 +306,6 @@ def test_descriptor_from_config_multi(config_path):
     config["multianimalbodyparts"] = list("abc")
     config["uniquebodyparts"] = list("de")
     descriptor = descriptor_from_config(config)
-    assert descriptor.multi_animal
     assert descriptor.individuals == ("animal",)
     assert descriptor.unique_bodyparts == ("d", "e")
 

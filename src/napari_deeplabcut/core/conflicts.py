@@ -13,7 +13,13 @@ from napari_deeplabcut.core.dataframes import (
     keypoint_deletions,
 )
 from napari_deeplabcut.core.errors import AmbiguousSaveError, MissingProvenanceError
-from napari_deeplabcut.core.io import DLC_CANONICAL_H5_KEY, existing_save_table, layer_save_table, save_descriptor
+from napari_deeplabcut.core.io import (
+    DLC_CANONICAL_H5_KEY,
+    existing_save_table,
+    layer_save_table,
+    save_descriptor,
+    save_header,
+)
 from napari_deeplabcut.core.metadata import parse_points_metadata
 from napari_deeplabcut.core.project_paths import infer_dlc_project_from_points_meta
 from napari_deeplabcut.core.provenance import (
@@ -72,7 +78,6 @@ def compute_overwrite_report_for_points_save(
     out_path, target_scorer, source_kind = resolve_output_path_from_metadata(attributes)
 
     descriptor = save_descriptor(pts_meta, scorer=target_scorer)
-    df_new = layer_save_table(data, pts_meta, attrs.properties, descriptor=descriptor)
 
     # Never write back to machine sources without an explicit promotion target
     if not out_path and source_kind == AnnotationKind.MACHINE:
@@ -122,6 +127,9 @@ def compute_overwrite_report_for_points_save(
     if not out.exists():
         return None
 
+    df_new = layer_save_table(
+        data, pts_meta, attrs.properties, descriptor=descriptor, header=save_header(out, pts_meta, descriptor)
+    )
     df_old = existing_save_table(out, columns=df_new.columns)
 
     key_conflict = keypoint_conflicts(df_old, df_new)

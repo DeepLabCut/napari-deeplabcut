@@ -13,7 +13,7 @@ from napari.utils import colormaps
 from pydantic import ValidationError
 from scipy.spatial import cKDTree
 
-from napari_deeplabcut.core.layer_keypoints import id_names, keypoint_pairs, label_names
+from napari_deeplabcut.core.layer_keypoints import id_names, keypoint_pairs, label_names, shown_individuals
 from napari_deeplabcut.core.metadata import read_points_meta
 from napari_deeplabcut.misc import CycleEnum
 from napari_deeplabcut.utils.deprecations import deprecated
@@ -584,7 +584,7 @@ def build_color_cycles(descriptor: LabeledDataDescriptor, colormap: str | None =
     - points with no individual (id "") have no id color
     """
     bodyparts = label_names(descriptor)
-    individuals = list(descriptor.individuals)
+    individuals = shown_individuals(descriptor)
 
     label_colors = build_color_cycle(len(bodyparts), colormap)
     id_colors = build_color_cycle(len(individuals), colormap)

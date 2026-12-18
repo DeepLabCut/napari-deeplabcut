@@ -28,6 +28,7 @@ def _make_points_meta(
         io=io,
         root=root,
         paths=["labeled-data/test/img000.png"],
+        wide_header=None,
     )
 
 
@@ -70,7 +71,7 @@ def _stub_validation_pipeline(
 
     seen = {}
 
-    def fake_layer_save_table(data, metadata, properties, *, descriptor):
+    def fake_layer_save_table(data, metadata, properties, *, descriptor, header=None):
         seen["layer_save_table"] = (data, metadata, properties, descriptor)
         return completed_df
 
@@ -360,8 +361,9 @@ def test_compute_overwrite_report_falls_back_when_keyed_hdf_read_fails(monkeypat
     )
 
     assert result is report
-    assert calls == [(out, "df_with_missing"), (out, "keypoints"), (out, None)]
-    pd.testing.assert_frame_equal(seen["df_old"], table)
+    # Read twice, each time falling back through the keys: once for the header shape (save_header), once for the labels.
+    assert calls == [(out, "df_with_missing"), (out, "keypoints"), (out, None)] * 2
+    pd.testing.assert_frame_equal(seen["df_old"], table.astype("float32"))  # dlccore keeps x, y as float32
 
 
 def test_compute_overwrite_report_passes_deletion_conflicts_to_report_builder(monkeypatch, tmp_path):

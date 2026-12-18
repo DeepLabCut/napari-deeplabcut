@@ -20,7 +20,7 @@ from ...config.keybinds import install_points_layer_keybindings, install_viewer_
 from ...config.models import AnnotationKind, ImageMetadata, PointsMetadata
 from ...core import keypoints
 from ...core.io import is_video
-from ...core.layer_keypoints import descriptor_from_metadata, label_names
+from ...core.layer_keypoints import descriptor_from_metadata, label_names, shows_individuals
 from ...core.layer_versioning import mark_layer_presentation_changed
 from ...core.metadata import (
     MergePolicy,
@@ -614,7 +614,7 @@ class LayerLifecycleManager(QObject, OwnedTimersMixin):
             return False
 
         descriptor = descriptor_from_metadata(layer.metadata)
-        return descriptor is not None and descriptor.multi_animal
+        return descriptor is not None and shows_individuals(descriptor)
 
     @staticmethod
     def is_config_placeholder_points_layer(layer: Points) -> bool:

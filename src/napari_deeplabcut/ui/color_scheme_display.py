@@ -24,7 +24,12 @@ from napari_deeplabcut import misc
 from napari_deeplabcut.config.settings import DEFAULT_MULTI_ANIMAL_INDIVIDUAL_CMAP, DEFAULT_SINGLE_ANIMAL_CMAP
 from napari_deeplabcut.core import keypoints
 from napari_deeplabcut.core.keypoints import build_color_cycles
-from napari_deeplabcut.core.layer_keypoints import descriptor_from_config, label_names
+from napari_deeplabcut.core.layer_keypoints import (
+    descriptor_from_config,
+    label_names,
+    shown_individuals,
+    shows_individuals,
+)
 from napari_deeplabcut.core.project_paths import infer_dlc_project
 from napari_deeplabcut.ui.labels_and_dropdown import LabelPair
 
@@ -166,7 +171,7 @@ class ColorSchemeResolver:
     def is_multianimal(self, layer: Points) -> bool:
         md = layer.metadata or {}
         descriptor = self._get_descriptor(md)
-        return descriptor is not None and descriptor.multi_animal
+        return descriptor is not None and shows_individuals(descriptor)
 
     def get_config_colormap(self, layer: Points) -> str:
         md = layer.metadata or {}
@@ -325,7 +330,7 @@ class ColorSchemeResolver:
         if prop == "label":
             return label_names(descriptor)
         if prop == "id":
-            return list(descriptor.individuals)
+            return shown_individuals(descriptor)
         return []
 
     def get_config_categories(self, layer: Points, prop: str) -> list[str]:

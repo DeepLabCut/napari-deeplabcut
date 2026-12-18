@@ -14,7 +14,7 @@ from qtpy.QtCore import QTimer
 
 from napari_deeplabcut.config.models import AnnotationKind
 from napari_deeplabcut.core.keypoints import build_color_cycles
-from napari_deeplabcut.core.layer_keypoints import descriptor_from_metadata, id_names, label_names
+from napari_deeplabcut.core.layer_keypoints import descriptor_from_metadata, id_names, label_names, shows_individuals
 from napari_deeplabcut.utils.deprecations import deprecated
 
 T = TypeVar("T")
@@ -40,7 +40,7 @@ def populate_keypoint_layer_properties(
 
     Notes
     -----
-    - Multi-animal labels (``descriptor.multi_animal``) are colored and named by id, others by label.
+    - Labels with several individuals (``shows_individuals``) are colored and named by id, others by label.
     - Without ``labels`` and ``ids``, the properties list every label and every id the descriptor allows,
       as the choices of a layer with no points.
     - Must accept empty labels/ids/likelihood and must not assume ≥ 1 entry.
@@ -60,7 +60,7 @@ def populate_keypoint_layer_properties(
     else:
         likelihood_arr = np.asarray(list(likelihood), dtype=float)
 
-    use_id = descriptor.multi_animal
+    use_id = shows_individuals(descriptor)
 
     face_color_cycle_maps = build_color_cycles(descriptor, colormap)
     face_color_prop = "id" if use_id else "label"

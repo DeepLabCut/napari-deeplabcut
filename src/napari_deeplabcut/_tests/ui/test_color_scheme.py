@@ -10,7 +10,7 @@ from napari_deeplabcut.config.settings import (
     DEFAULT_SINGLE_ANIMAL_CMAP,
 )
 from napari_deeplabcut.core import keypoints
-from napari_deeplabcut.core.layer_keypoints import descriptor_from_metadata
+from napari_deeplabcut.core.layer_keypoints import descriptor_from_metadata, shows_individuals
 from napari_deeplabcut.ui.color_scheme_display import (
     ColorSchemeDisplay,
     ColorSchemePanel,
@@ -50,7 +50,7 @@ def _expected_cycles_for_policy(layer) -> dict[str, dict[str, np.ndarray]]:
 
     config_cycles = keypoints.build_color_cycles(descriptor, config_cmap) or {}
 
-    if descriptor.multi_animal:
+    if shows_individuals(descriptor):
         individual_cycles = keypoints.build_color_cycles(descriptor, DEFAULT_MULTI_ANIMAL_INDIVIDUAL_CMAP) or {}
     else:
         individual_cycles = config_cycles
